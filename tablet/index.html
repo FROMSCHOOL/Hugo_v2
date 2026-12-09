@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Baymax Stomach Terminal</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header with Custom Baymax-Inspired Emblem -->
+    <header class="top-bar">
+      <div class="brand">
+        <svg class="baymax-emblem" viewBox="0 0 64 40" aria-hidden="true">
+          <rect x="2" y="2" width="60" height="36" rx="18" fill="#10192b" stroke="#3b82f6" stroke-width="2.5"/>
+          <circle cx="20" cy="20" r="4.5" fill="#e2e8f0"/>
+          <circle cx="44" cy="20" r="4.5" fill="#e2e8f0"/>
+          <line x1="24.5" y1="20" x2="39.5" y2="20" stroke="#e2e8f0" stroke-width="2.8" stroke-linecap="round"/>
+        </svg>
+        <div>
+          <h1 class="brand-title">BAYMAX</h1>
+          <span class="brand-sub" id="active-user-label">Guest / Standby</span>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <span class="conn-pill" id="conn-status">Connecting…</span>
+        <button class="btn-ghost" id="btn-enable-io" type="button">Enable Cam &amp; Mic</button>
+      </div>
+    </header>
+
+    <!-- Main Two-Column Stomach Display -->
+    <main class="main-grid">
+      <!-- Left / Center: Breathing Blue Sphere & Speech Controls -->
+      <section class="orb-stage">
+        <div class="orb-wrapper">
+          <canvas id="orb-canvas" width="360" height="360"></canvas>
+          <div class="state-badge" id="ui-state-label">IDLE</div>
+        </div>
+
+        <p class="spoken-caption" id="spoken-caption">
+          Standing by. Approach or speak to begin a care check-in.
+        </p>
+
+        <!-- Quick Speech / Onboarding / Distress Input -->
+        <form class="speech-bar" id="speech-form">
+          <input
+            type="text"
+            id="speech-input"
+            placeholder="Speak or type here (e.g. 'My name is Hiro', 'Ow!', 'Search headache relief')…"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn-primary">Send</button>
+          <button type="button" class="btn-danger" id="btn-distress" title="Trigger Ow! Distress">Ow!</button>
+        </form>
+
+        <!-- Hidden camera preview + audio player -->
+        <video id="tablet-camera" autoplay playsinline muted class="hidden-media"></video>
+      </section>
+
+      <!-- Right: Results, Training Steps, Lollipop Comfort Card, Ratings & Exit Gate -->
+      <aside class="care-panels">
+        <!-- Results / Surfed Answer Card -->
+        <section class="card" id="results-card">
+          <h2>Care Results &amp; Lookup</h2>
+          <p id="results-summary" class="muted">No active check-in findings yet.</p>
+        </section>
+
+        <!-- Training / Calming Steps Card -->
+        <section class="card" id="training-card">
+          <h2>Guided Care &amp; Training</h2>
+          <ol id="training-steps" class="steps-list">
+            <li class="muted">Guidance steps will appear here during your check-in.</li>
+          </ol>
+        </section>
+
+        <!-- Lollipop Comfort / Reward Card (Replaces Physical Hug Mode) -->
+        <section class="card lollipop-card hidden" id="lollipop-card">
+          <div class="lollipop-header">
+            <span class="lollipop-icon" aria-hidden="true">🍭</span>
+            <div>
+              <h2>Lollipop Comfort Mode</h2>
+              <p class="muted">No physical hug hardware — please take a lollipop for comfort!</p>
+            </div>
+          </div>
+          <button type="button" class="btn-accent" id="btn-accept-lollipop">Accept Lollipop</button>
+        </section>
+
+        <!-- Pain / Mood & Care Satisfaction Rating Card -->
+        <section class="card" id="rating-card">
+          <h2>Pain &amp; Care Rating</h2>
+          <div class="rating-row">
+            <label for="pain-slider">Pain / Discomfort (1–10): <strong id="pain-val">3</strong></label>
+            <input type="range" id="pain-slider" min="1" max="10" value="3" />
+          </div>
+          <div class="rating-row">
+            <label>Care Satisfaction (1–5):</label>
+            <div class="stars" id="satisfaction-stars">
+              <button type="button" data-score="1">1</button>
+              <button type="button" data-score="2">2</button>
+              <button type="button" data-score="3">3</button>
+              <button type="button" data-score="4">4</button>
+              <button type="button" data-score="5">5</button>
+            </div>
+          </div>
+          <button type="button" class="btn-secondary" id="btn-submit-rating">Submit Ratings</button>
+        </section>
+
+        <!-- Mandatory Session Exit Gate -->
+        <section class="card exit-gate-card">
+          <h2>Session Completion</h2>
+          <p class="muted">Baymax keeps your session open until you confirm:</p>
+          <button type="button" class="btn-confirm-exit" id="btn-exit-gate">
+            "I am satisfied with my care"
+          </button>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/orb.js"></script>
+  <script src="/static/media.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
