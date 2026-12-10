@@ -1,10 +1,18 @@
-"""Unit tests for Hack Club AI JSON parsing, Chatterbox-Turbo mock TTS, lip-sync, and serial protocol."""
+"""Unit tests for Hack Club AI JSON parsing, Chatterbox-Turbo mock TTS, lip-sync, and Mega serial protocol."""
 
 import unittest
 
 from baymax.ai import build_search_query, parse_ai_response
 from baymax.events import AsyncEventBus, EventType
-from baymax.serial_bridge import ArduinoSerialBridge, format_led_command, parse_arduino_line
+from baymax.sensors import ScheduledSensorLoop
+from baymax.db import ProfileStore
+from baymax.serial_bridge import (
+    ArduinoSerialBridge,
+    format_arm_command,
+    format_mouth_command,
+    format_state_command,
+    parse_arduino_line,
+)
 from baymax.tts import ChatterboxTurboEngine, extract_lipsync_frames, sanitize_tagged_script
 
 
@@ -46,22 +54,54 @@ class TestAIAndTTSAndSerial(unittest.TestCase):
         self.assertEqual(frames[-1].amplitude, 0.0)
         self.assertEqual(frames[-1].viseme, "closed")
 
-    def test_serial_format_and_parse(self) -> None:
-        cmd = format_led_command("caring", 0.75)
-        self.assertEqual(cmd, '{"eye":"caring","mouth":0.75}\n')
-        parsed = parse_arduino_line('{"event":"PROXIMITY_DETECTED","distance_cm":42.5}')
-        self.assertIsNotNone(parsed)
-        self.assertEqual(parsed["distance_cm"], 42.5)
+    def test_mega_serial_format_and_parse(self) -> None:
+        self.assertEqual(format_state_command("SURFING"), "STATE:SURFING\n")
+        self.assertEqual(format_state_command("caring"), "STATE:LOLLIPOP_MODE\n")
+        self.assertEqual(format_mouth_command(0.65), "MOUTH:0.65\n")
+        self.assertEqual(format_arm_command("GREET_WAVE"), "ARM:WAVE\n")
+        self.assertEqual(format_arm_command("HOME_IDLE"), "ARM:REST\n")
+        self.assertEqual(format_arm_command("OFFER_LOLLIPOP"), "ARM:OFFER_LOLLIPOP\n")
+
+        prox = parse_arduino_line("EVT:PROXIMITY:62")
+        self.assertEqual(prox, {"event": "PROXIMITY_DETECTED", "distance_cm": 62.0})
+
+        sens = parse_arduino_line("SENS:TEMP:27.4,HUM:64")
+        self.assertEqual(
+            sens,
+            {"event": "SENSOR_TELEMETRY", "temp_c": 27.4, "humidity_pct": 64.0},
+        )
+
+        pose = parse_arduino_line("POSE:OFFER_LOLLIPOP")
+        self.assertEqual(pose, {"event": "POSE_STATUS", "pose": "OFFER_LOLLIPOP"})
 
 
 class TestSerialBridgeAsync(unittest.IsolatedAsyncioTestCase):
-    async def test_incoming_proximity_publishes_to_bus(self) -> None:
+    async def test_incoming_proximity_and_telemetry_update_bus_and_sensors(self) -> None:
         bus = AsyncEventBus()
-        bridge = ArduinoSerialBridge(bus, mock=True, proximity_threshold_cm=80.0)
-        await bridge.handle_incoming_line('{"event":"PROXIMITY_DETECTED","distance_cm":55.0}')
+        store = ProfileStore(":memory:")
+        sensor_loop = ScheduledSensorLoop(bus, store)
+        bridge = ArduinoSerialBridge(bus, sensor_loop, mock=True, proximity_threshold_cm=80.0)
+
+        await bridge.handle_incoming_line("EVT:PROXIMITY:62")
         self.assertEqual(bus.pending_count, 1)
         ev = await bus.dispatch_once()
         self.assertEqual(ev.event_type, EventType.PROXIMITY_DETECTED)
+        self.assertEqual(ev.payload["distance_cm"], 62.0)
+
+        await bridge.handle_incoming_line("SENS:TEMP:27.4,HUM:64")
+        self.assertEqual(sensor_loop.latest_reading.temp_c, 27.4)
+        self.assertEqual(sensor_loop.latest_reading.humidity_pct, 64.0)
+
+        await bridge.handle_incoming_line("POSE:OFFER_LOLLIPOP")
+        self.assertEqual(bridge.latest_pose, "OFFER_LOLLIPOP")
+
+        await bridge.send_arm_gesture("OFFER_LOLLIPOP")
+        await bridge.send_led_state("LOLLIPOP_MODE", 0.65)
+        self.assertIn("ARM:OFFER_LOLLIPOP", bridge.sent_commands)
+        self.assertIn("STATE:LOLLIPOP_MODE", bridge.sent_commands)
+        self.assertIn("MOUTH:0.65", bridge.sent_commands)
+
+        store.close()
 
 
 if __name__ == "__main__":

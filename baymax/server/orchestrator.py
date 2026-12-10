@@ -85,7 +85,8 @@ class BaymaxOrchestrator:
         self.bus.start()
         self.sensor_loop.start()
         await self.arduino.start()
-        await self.arduino.send_led_state("calm", 0.0)
+        await self.arduino.send_led_state(UIState.IDLE.value, 0.0)
+        await self.arduino.send_arm_gesture("REST")
 
     async def stop(self) -> None:
         """Stop all background loops and close SQLite store."""
@@ -116,6 +117,7 @@ class BaymaxOrchestrator:
             return
 
         if decision.action == "onboard_prompt":
+            await self.arduino.send_arm_gesture("WAVE")
             await self._push_tablet(
                 {
                     "type": "ui_state",
@@ -155,7 +157,8 @@ class BaymaxOrchestrator:
                 )
                 self.store.save_session(record)
             ctx.reset()
-            await self.arduino.send_led_state("calm", 0.0)
+            await self.arduino.send_led_state(UIState.IDLE.value, 0.0)
+            await self.arduino.send_arm_gesture("REST")
             await self._push_tablet(
                 {
                     "type": "session_closed",
@@ -173,7 +176,7 @@ class BaymaxOrchestrator:
         user = ctx.active_user
 
         # Update UI to THINKING or SURFING while fetching
-        await self.arduino.send_led_state(decision.eye_expression.value, 0.0)
+        await self.arduino.send_led_state(decision.ui_state.value, 0.0)
         await self._push_tablet(
             {
                 "type": "ui_state",
@@ -232,6 +235,13 @@ class BaymaxOrchestrator:
         ctx.history_turns.append({"role": "user", "content": decision.prompt_text})
         ctx.history_turns.append({"role": "assistant", "content": ai_resp.spoken_text})
 
+        if ai_resp.offer_lollipop:
+            await self.arduino.send_arm_gesture("OFFER_LOLLIPOP")
+        elif decision.needs_surfing:
+            await self.arduino.send_arm_gesture("POINT_UI")
+        elif ctx.care_mode.value in ("TRIAGE_AND_COMFORT", "ALERT_CHECK"):
+            await self.arduino.send_arm_gesture("COMFORT_REACH")
+
         await self._speak_and_sync(
             spoken_text=ai_resp.spoken_text,
             eye_expression=ai_resp.eye_expression,
@@ -288,6 +298,7 @@ class BaymaxOrchestrator:
 
         await self._push_tablet(payload)
         await self.arduino.stream_lipsync(
-            eye_expression, frames, fps=self.settings.lipsync_fps
+            ui_status, frames, fps=self.settings.lipsync_fps
         )
+        await self.arduino.send_led_state(post_ui_status, 0.0)
         self.state_machine.context.ui_state = UIState(post_ui_status)

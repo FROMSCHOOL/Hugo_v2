@@ -1,10 +1,11 @@
-"""Async USB serial bridge for Arduino LED eyes/mouth sync and sensor telemetry."""
+"""Async USB serial bridge for Arduino Mega 2560 (LEDs, arm/hand servos, and sensors)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from baymax.events.bus import AsyncEventBus
@@ -14,29 +15,81 @@ from baymax.tts.lipsync import LipSyncFrame
 
 logger = logging.getLogger(__name__)
 
+_EYE_TO_STATE = {
+    "calm": "IDLE",
+    "attentive": "LISTENING",
+    "caring": "LOLLIPOP_MODE",
+    "happy": "SPEAKING",
+    "alert": "ALERT_CHECK",
+}
 
-def format_led_command(eye_expression: str, mouth_amplitude: float) -> str:
-    """Format a compact JSON command line for the Arduino firmware."""
-    clamped = round(max(0.0, min(1.0, float(mouth_amplitude))), 3)
-    payload = {"eye": eye_expression.strip().lower(), "mouth": clamped}
-    return json.dumps(payload, separators=(",", ":")) + "\n"
+_ARM_GESTURE_ALIASES = {
+    "GREET_WAVE": "WAVE",
+    "HOME_IDLE": "REST",
+}
+
+_PROXIMITY_RE = re.compile(r"^EVT:PROXIMITY:(\d+(?:\.\d+)?)$", re.I)
+_SENS_RE = re.compile(
+    r"^SENS:TEMP:(-?\d+(?:\.\d+)?),HUM:(\d+(?:\.\d+)?)$", re.I
+)
+_POSE_RE = re.compile(r"^POSE:([A-Za-z0-9_]+)$", re.I)
+
+
+def format_state_command(state_or_eye: str) -> str:
+    """Format a STATE:<UI_STATE> command for the Arduino Mega."""
+    cleaned = state_or_eye.strip()
+    mapped = _EYE_TO_STATE.get(cleaned.lower(), cleaned.upper())
+    return f"STATE:{mapped}\n"
+
+
+def format_mouth_command(mouth_amplitude: float) -> str:
+    """Format a MOUTH:<0.00-1.00> lip-sync command for the Arduino Mega."""
+    clamped = max(0.0, min(1.0, float(mouth_amplitude)))
+    return f"MOUTH:{clamped:.2f}\n"
+
+
+def format_arm_command(gesture: str) -> str:
+    """Format an ARM:<GESTURE> pose command (WAVE, OFFER_LOLLIPOP, COMFORT_REACH, POINT_UI, REST)."""
+    cleaned = gesture.strip().upper()
+    canonical = _ARM_GESTURE_ALIASES.get(cleaned, cleaned)
+    return f"ARM:{canonical}\n"
 
 
 def parse_arduino_line(raw_line: str) -> dict[str, Any] | None:
-    """Parse a JSON line emitted by the Arduino over USB serial."""
+    """Parse line-based Mega telemetry (EVT:PROXIMITY, SENS:TEMP/HUM, POSE:) or JSON."""
     cleaned = raw_line.strip()
-    if not cleaned.startswith("{"):
+    if not cleaned:
         return None
-    try:
-        data = json.loads(cleaned)
-        return data if isinstance(data, dict) else None
-    except json.JSONDecodeError:
-        logger.debug("Ignoring malformed serial line: %r", cleaned)
-        return None
+
+    if m := _PROXIMITY_RE.match(cleaned):
+        return {"event": "PROXIMITY_DETECTED", "distance_cm": float(m.group(1))}
+
+    if m := _SENS_RE.match(cleaned):
+        return {
+            "event": "SENSOR_TELEMETRY",
+            "temp_c": float(m.group(1)),
+            "humidity_pct": float(m.group(2)),
+        }
+
+    if m := _POSE_RE.match(cleaned):
+        return {"event": "POSE_STATUS", "pose": m.group(1).upper()}
+
+    if cleaned == "EVT:MEGA_READY":
+        return {"event": "MEGA_READY"}
+
+    if cleaned.startswith("{"):
+        try:
+            data = json.loads(cleaned)
+            return data if isinstance(data, dict) else None
+        except json.JSONDecodeError:
+            logger.debug("Ignoring malformed JSON serial line: %r", cleaned)
+            return None
+
+    return None
 
 
 class ArduinoSerialBridge:
-    """Manages bidirectional JSON communication with the Arduino head & sensor node."""
+    """Manages bidirectional line-based communication with the Arduino Mega 2560."""
 
     def __init__(
         self,
@@ -58,11 +111,17 @@ class ArduinoSerialBridge:
         self._running = False
         self._read_task: asyncio.Task[None] | None = None
         self._sent_commands: list[str] = []
+        self._latest_pose: str = "REST"
 
     @property
     def sent_commands(self) -> list[str]:
-        """History of sent commands (useful for diagnostics and testing)."""
+        """History of sent serial lines (useful for diagnostics and testing)."""
         return list(self._sent_commands)
+
+    @property
+    def latest_pose(self) -> str:
+        """Most recently confirmed arm pose reported by the Mega."""
+        return self._latest_pose
 
     async def start(self) -> None:
         """Open the serial port (unless mock=True) and begin reading telemetry."""
@@ -79,9 +138,13 @@ class ArduinoSerialBridge:
 
             self._serial_conn = serial.Serial(self._port, self._baud, timeout=0.05)
             self._read_task = asyncio.create_task(self._read_loop(), name="arduino-serial-read")
-            logger.info("Connected to Arduino on %s @ %d baud", self._port, self._baud)
+            logger.info("Connected to Arduino Mega on %s @ %d baud", self._port, self._baud)
         except Exception as exc:
-            logger.warning("Could not open serial port %s (%s); falling back to mock mode.", self._port, exc)
+            logger.warning(
+                "Could not open serial port %s (%s); falling back to mock mode.",
+                self._port,
+                exc,
+            )
             self._mock = True
 
     async def stop(self) -> None:
@@ -102,41 +165,49 @@ class ArduinoSerialBridge:
                 pass
             self._serial_conn = None
 
-    async def send_led_state(self, eye_expression: str, mouth_amplitude: float = 0.0) -> None:
-        """Send an immediate eye expression and mouth amplitude to the Arduino."""
-        cmd = format_led_command(eye_expression, mouth_amplitude)
-        self._sent_commands.append(cmd.strip())
-        if len(self._sent_commands) > 200:
+    async def _write_line(self, line: str) -> None:
+        self._sent_commands.append(line.strip())
+        if len(self._sent_commands) > 300:
             self._sent_commands.pop(0)
 
         if self._mock or self._serial_conn is None:
             return
 
-        await asyncio.to_thread(self._serial_conn.write, cmd.encode("utf-8"))
+        await asyncio.to_thread(self._serial_conn.write, line.encode("utf-8"))
+
+    async def send_led_state(self, state_or_eye: str, mouth_amplitude: float = 0.0) -> None:
+        """Send STATE:<UI_STATE> and MOUTH:<amp> to the Arduino Mega."""
+        await self._write_line(format_state_command(state_or_eye))
+        await self._write_line(format_mouth_command(mouth_amplitude))
+
+    async def send_arm_gesture(self, gesture: str) -> None:
+        """Send ARM:<GESTURE> (WAVE, OFFER_LOLLIPOP, COMFORT_REACH, POINT_UI, REST)."""
+        await self._write_line(format_arm_command(gesture))
 
     async def stream_lipsync(
         self,
-        eye_expression: str,
+        state_or_eye: str,
         frames: list[LipSyncFrame],
         *,
         fps: int = 30,
     ) -> None:
-        """Stream mouth-open frames in real time while Baymax speaks."""
+        """Stream MOUTH:<amp> frames in real time while Baymax speaks."""
+        await self._write_line(format_state_command(state_or_eye))
         if not frames:
-            await self.send_led_state(eye_expression, 0.0)
+            await self._write_line(format_mouth_command(0.0))
             return
 
         interval = 1.0 / max(1, fps)
         for frame in frames:
             if not self._running:
                 break
-            await self.send_led_state(eye_expression, frame.amplitude)
+            await self._write_line(format_mouth_command(frame.amplitude))
             await asyncio.sleep(interval)
 
-        await self.send_led_state(eye_expression, 0.0)
+        await self._write_line(format_mouth_command(0.0))
 
     async def handle_incoming_line(self, line: str) -> None:
-        """Process one JSON line from the Arduino and emit bus events."""
+        """Process one line from the Arduino Mega and emit bus events."""
         data = parse_arduino_line(line)
         if not data:
             return
@@ -152,13 +223,16 @@ class ArduinoSerialBridge:
                 )
                 await self._bus.publish(ev)
         elif event_name == "SENSOR_TELEMETRY" and self._sensor_loop is not None:
+            prev = self._sensor_loop.latest_reading
             reading = SensorReading(
-                distance_cm=data.get("distance_cm"),
-                temp_c=data.get("temp_c"),
-                humidity_pct=data.get("humidity_pct"),
-                heart_rate_bpm=data.get("heart_rate_bpm"),
+                distance_cm=data.get("distance_cm", prev.distance_cm),
+                temp_c=data.get("temp_c", prev.temp_c),
+                humidity_pct=data.get("humidity_pct", prev.humidity_pct),
+                heart_rate_bpm=data.get("heart_rate_bpm", prev.heart_rate_bpm),
             )
             self._sensor_loop.update_reading(reading)
+        elif event_name == "POSE_STATUS":
+            self._latest_pose = str(data.get("pose", "REST"))
 
     async def _read_loop(self) -> None:
         while self._running and self._serial_conn is not None:
@@ -173,5 +247,5 @@ class ArduinoSerialBridge:
             except asyncio.CancelledError:
                 break
             except Exception:
-                logger.exception("Error reading from Arduino serial port")
+                logger.exception("Error reading from Arduino Mega serial port")
                 await asyncio.sleep(0.2)
