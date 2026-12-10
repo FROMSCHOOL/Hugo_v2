@@ -1,4 +1,4 @@
-"""Typed configuration and environment loader for the Baymax Companion System."""
+"""Typed configuration and environment loader for the Hugo Companion System."""
 
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ def _get_int(name: str, default: int) -> int:
 
 
 @dataclass(slots=True)
-class BaymaxSettings:
-    """Runtime settings for the Baymax laptop server and hardware bridges."""
+class HugoSettings:
+    """Runtime settings for the Hugo laptop server and hardware bridges."""
 
     # Hack Club AI API
     ai_base_url: str = "https://ai.hackclub.com/proxy/v1"
@@ -51,7 +51,7 @@ class BaymaxSettings:
     # Server & Database
     host: str = "0.0.0.0"
     port: int = 8000
-    db_path: str = "data/baymax.db"
+    db_path: str = "data/hugo.db"
 
     # Serial / Arduino
     serial_port: str = "/dev/ttyUSB0"
@@ -75,6 +75,11 @@ class BaymaxSettings:
     tts_backend: str = "chatterbox_turbo"
     tts_device: str = "cuda"
     tts_model_id: str = "ResembleAI/chatterbox-turbo"
+    tts_model_path: str = ""       # local weights dir; auto-detected if empty
+    tts_prompt_audio: str = ""     # reference clip (male voice); auto-detected if empty
+    tts_temperature: float = 0.8
+    tts_top_p: float = 0.95
+    tts_repetition_penalty: float = 1.2
     lipsync_fps: int = 30
 
     # Session Gate
@@ -83,7 +88,7 @@ class BaymaxSettings:
     extra: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def from_env(cls, env_file: str | Path | None = ".env") -> BaymaxSettings:
+    def from_env(cls, env_file: str | Path | None = ".env") -> HugoSettings:
         """Load settings from environment variables and an optional .env file."""
         if env_file is not None:
             _load_dotenv(Path(env_file))
@@ -95,19 +100,24 @@ class BaymaxSettings:
             ai_api_key=os.environ.get("HACKCLUB_AI_API_KEY", ""),
             ai_model=os.environ.get("HACKCLUB_AI_MODEL", "openai/gpt-4o-mini"),
             ai_timeout_seconds=_get_float("HACKCLUB_AI_TIMEOUT_SECONDS", 30.0),
-            host=os.environ.get("BAYMAX_HOST", "0.0.0.0"),
-            port=_get_int("BAYMAX_PORT", 8000),
-            db_path=os.environ.get("BAYMAX_DB_PATH", "data/baymax.db"),
-            serial_port=os.environ.get("BAYMAX_SERIAL_PORT", "/dev/ttyUSB0"),
-            serial_baud=_get_int("BAYMAX_SERIAL_BAUD", 115200),
-            mock_serial=_get_bool("BAYMAX_MOCK_SERIAL", False),
-            proximity_threshold_cm=_get_float("BAYMAX_PROXIMITY_THRESHOLD_CM", 80.0),
-            sensor_tick_seconds=_get_float("BAYMAX_SENSOR_TICK_SECONDS", 15.0),
-            high_pain_threshold=_get_int("BAYMAX_HIGH_PAIN_THRESHOLD", 7),
-            tts_backend=os.environ.get("BAYMAX_TTS_BACKEND", "chatterbox_turbo"),
-            tts_device=os.environ.get("BAYMAX_TTS_DEVICE", "cuda"),
+            host=os.environ.get("HUGO_HOST", "0.0.0.0"),
+            port=_get_int("HUGO_PORT", 8000),
+            db_path=os.environ.get("HUGO_DB_PATH", "data/hugo.db"),
+            serial_port=os.environ.get("HUGO_SERIAL_PORT", "/dev/ttyUSB0"),
+            serial_baud=_get_int("HUGO_SERIAL_BAUD", 115200),
+            mock_serial=_get_bool("HUGO_MOCK_SERIAL", False),
+            proximity_threshold_cm=_get_float("HUGO_PROXIMITY_THRESHOLD_CM", 80.0),
+            sensor_tick_seconds=_get_float("HUGO_SENSOR_TICK_SECONDS", 15.0),
+            high_pain_threshold=_get_int("HUGO_HIGH_PAIN_THRESHOLD", 7),
+            tts_backend=os.environ.get("HUGO_TTS_BACKEND", "chatterbox_turbo"),
+            tts_device=os.environ.get("HUGO_TTS_DEVICE", "cuda"),
             tts_model_id=os.environ.get(
-                "BAYMAX_TTS_MODEL_ID", "ResembleAI/chatterbox-turbo"
+                "HUGO_TTS_MODEL_ID", "ResembleAI/chatterbox-turbo"
             ),
-            lipsync_fps=_get_int("BAYMAX_LIPSYNC_FPS", 30),
+            tts_model_path=os.environ.get("HUGO_TTS_MODEL_PATH", ""),
+            tts_prompt_audio=os.environ.get("HUGO_TTS_PROMPT_AUDIO", ""),
+            tts_temperature=_get_float("HUGO_TTS_TEMPERATURE", 0.8),
+            tts_top_p=_get_float("HUGO_TTS_TOP_P", 0.95),
+            tts_repetition_penalty=_get_float("HUGO_TTS_REPETITION_PENALTY", 1.2),
+            lipsync_fps=_get_int("HUGO_LIPSYNC_FPS", 30),
         )
