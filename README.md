@@ -1,4 +1,4 @@
-# Baymax Companion System
+# Hugo Companion System
 
 A modular personal care companion built around:
 - **Laptop Central Server** (Python async event bus, SQLite profile store, FastAPI + WebSocket server)
@@ -14,11 +14,11 @@ A modular personal care companion built around:
 
 ## Repository Layout
 ```
-baymax/
+hugo/
   config.py          # Environment & runtime settings
   events/            # Normalized events & async priority event bus
   db/                # SQLite profile, baseline, and session store
-  identity/          # Person recognition & onboarding ("Hello. I am Baymax. Who are you?")
+  identity/          # Person recognition & onboarding ("Hello. I am Hugo. Who are you?")
   sensors/           # Scheduled sensor polling, baseline checks, audio distress
   state/             # Deterministic care state machine & priority router
   ai/                # Hack Club AI client, JSON parser & web surfing detector
@@ -39,9 +39,31 @@ docs/                # Wiring, deployment & quickstart documentation
    pip install -r requirements.txt
    ```
 2. Copy `.env.example` to `.env` and set your `HACKCLUB_AI_API_KEY` (if required) and serial port.
-3. Flash `arduino/baymax_head/baymax_head.ino` to your Arduino.
+3. Flash `arduino/hugo_head/hugo_head.ino` to your Arduino.
 4. Start the laptop server:
    ```bash
-   uvicorn baymax.server.app:app --host 0.0.0.0 --port 8000
+   uvicorn hugo.server.app:app --host 0.0.0.0 --port 8000
    ```
 5. Open `http://<laptop-ip>:8000` in the stomach tablet's browser.
+
+## This machine (already wired)
+
+The Chatterbox-Turbo weights and the male reference clip from the standalone TTS
+project are detected automatically:
+
+- `HUGO_TTS_MODEL_PATH` -> `../models/chatterbox-turbo` (local, no download)
+- `HUGO_TTS_PROMPT_AUDIO` -> `../voices/male.wav` (male voice prompt)
+
+Start it with:
+
+```powershell
+.\run_server.ps1
+```
+
+Preview the voice without the server:
+
+```powershell
+..\.venv-chatterbox\Scripts\python.exe scripts\tts_preview.py
+```
+
+Full local notes: [`docs/LOCAL_WINDOWS_SETUP.md`](docs/LOCAL_WINDOWS_SETUP.md).

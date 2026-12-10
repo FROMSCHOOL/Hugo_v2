@@ -3,15 +3,15 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "baymax-companion"
+name = "hugo-companion"
 version = "0.1.0"
-description = "Baymax-inspired personal care companion: laptop server, tablet I/O, Arduino LED eyes/mouth, Chatterbox-Turbo 350M & Hack Club AI"
+description = "Hugo-inspired personal care companion: laptop server, tablet I/O, Arduino LED eyes/mouth, Chatterbox-Turbo 350M & Hack Club AI"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 
 [tool.setuptools.packages.find]
-include = ["baymax*"]
+include = ["hugo*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
