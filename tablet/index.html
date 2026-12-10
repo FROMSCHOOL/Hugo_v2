@@ -60,6 +60,16 @@
 
       <!-- Right: Results, Training Steps, Lollipop Comfort Card, Ratings & Exit Gate -->
       <aside class="care-panels">
+        <!-- Onboarding Card (Shown for Unknown Users) -->
+        <section class="card hidden" id="onboarding-card">
+          <h2>New Person Onboarding</h2>
+          <p class="muted">Hello. I am Baymax. Who are you?</p>
+          <form class="speech-bar" id="onboarding-form" style="margin-top: 8px;">
+            <input type="text" id="onboarding-name" placeholder="Enter your name…" autocomplete="off" />
+            <button type="submit" class="btn-primary">Save Profile</button>
+          </form>
+        </section>
+
         <!-- Results / Surfed Answer Card -->
         <section class="card" id="results-card">
           <h2>Care Results &amp; Lookup</h2>

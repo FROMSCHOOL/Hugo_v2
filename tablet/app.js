@@ -8,6 +8,9 @@
   const resultsSummary = document.getElementById("results-summary");
   const trainingSteps = document.getElementById("training-steps");
   const lollipopCard = document.getElementById("lollipop-card");
+  const onboardingCard = document.getElementById("onboarding-card");
+  const onboardingForm = document.getElementById("onboarding-form");
+  const onboardingName = document.getElementById("onboarding-name");
 
   const speechForm = document.getElementById("speech-form");
   const speechInput = document.getElementById("speech-input");
@@ -26,6 +29,7 @@
   function setUIStatus(status) {
     const label = String(status || "IDLE").toUpperCase();
     if (uiStateLabel) uiStateLabel.textContent = label;
+    if (onboardingCard) onboardingCard.classList.toggle("hidden", label !== "ONBOARDING");
     if (window.BaymaxOrb) window.BaymaxOrb.setState(label);
   }
 
@@ -104,6 +108,16 @@
       if (!text) return;
       window.BaymaxMedia.sendJson({ type: "user_speech", text });
       speechInput.value = "";
+    });
+  }
+
+  if (onboardingForm && onboardingName) {
+    onboardingForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = onboardingName.value.trim();
+      if (!name) return;
+      window.BaymaxMedia.sendJson({ type: "user_speech", text: `My name is ${name}` });
+      onboardingName.value = "";
     });
   }
 
