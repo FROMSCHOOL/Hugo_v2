@@ -1,1 +1,1 @@
-"""Unit test suite for the Baymax Companion System."""
+"""Unit test suite for the Hugo Companion System."""

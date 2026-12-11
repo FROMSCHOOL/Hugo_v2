@@ -3,7 +3,7 @@
 import asyncio
 import unittest
 
-from baymax.events import AsyncEventBus, EventPriority, EventType, normalize_event
+from hugo.events import AsyncEventBus, EventPriority, EventType, normalize_event
 
 
 class TestEventModels(unittest.TestCase):
@@ -37,11 +37,12 @@ class TestAsyncEventBus(unittest.IsolatedAsyncioTestCase):
         bus.subscribe(record)
 
         await bus.publish(normalize_event(EventType.CAMERA_FRAME, "cam"))
+        await bus.publish(normalize_event(EventType.SCHEDULED_TICK, "timer"))
         await bus.publish(normalize_event(EventType.PROXIMITY_DETECTED, "arduino"))
         await bus.publish(normalize_event(EventType.USER_SPEECH, "mic"))
         await bus.publish(normalize_event(EventType.AUDIO_DISTRESS, "mic"))
 
-        for _ in range(4):
+        for _ in range(5):
             await bus.dispatch_once()
 
         self.assertEqual(
@@ -51,6 +52,7 @@ class TestAsyncEventBus(unittest.IsolatedAsyncioTestCase):
                 EventType.USER_SPEECH,
                 EventType.PROXIMITY_DETECTED,
                 EventType.CAMERA_FRAME,
+                EventType.SCHEDULED_TICK,
             ],
         )
 

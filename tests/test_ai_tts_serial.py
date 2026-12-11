@@ -2,18 +2,19 @@
 
 import unittest
 
-from baymax.ai import build_search_query, parse_ai_response
-from baymax.events import AsyncEventBus, EventType
-from baymax.sensors import ScheduledSensorLoop
-from baymax.db import ProfileStore
-from baymax.serial_bridge import (
+from hugo.ai import build_search_query, parse_ai_response
+from hugo.events import AsyncEventBus, EventType
+from hugo.sensors import ScheduledSensorLoop
+from hugo.db import ProfileStore
+from hugo.serial_bridge import (
     ArduinoSerialBridge,
     format_arm_command,
     format_mouth_command,
     format_state_command,
     parse_arduino_line,
 )
-from baymax.tts import ChatterboxTurboEngine, extract_lipsync_frames, sanitize_tagged_script
+from hugo.tts import ChatterboxTurboEngine, extract_lipsync_frames, sanitize_tagged_script
+from hugo.tts.engine import split_sentences
 
 
 class TestAIAndTTSAndSerial(unittest.TestCase):
@@ -32,11 +33,12 @@ class TestAIAndTTSAndSerial(unittest.TestCase):
         parsed = parse_ai_response(raw)
         self.assertTrue(parsed.offer_lollipop)
         self.assertEqual(parsed.eye_expression, "caring")
+        self.assertEqual(parsed.arm_gesture, "OFFER_LOLLIPOP")
         self.assertEqual(len(parsed.training_or_care_steps), 2)
 
     def test_build_search_query_strips_filler(self) -> None:
         self.assertEqual(
-            build_search_query("Hey Baymax please look up headache relief"),
+            build_search_query("Hey Hugo please look up headache relief"),
             "headache relief",
         )
 
@@ -54,6 +56,9 @@ class TestAIAndTTSAndSerial(unittest.TestCase):
         self.assertEqual(frames[-1].amplitude, 0.0)
         self.assertEqual(frames[-1].viseme, "closed")
 
+        chunks = split_sentences("Hello there, I am Hugo. [sigh] Let us take a slow deep breath together! How do you feel?")
+        self.assertGreaterEqual(len(chunks), 2)
+
     def test_mega_serial_format_and_parse(self) -> None:
         self.assertEqual(format_state_command("SURFING"), "STATE:SURFING\n")
         self.assertEqual(format_state_command("caring"), "STATE:LOLLIPOP_MODE\n")
@@ -69,6 +74,11 @@ class TestAIAndTTSAndSerial(unittest.TestCase):
         self.assertEqual(
             sens,
             {"event": "SENSOR_TELEMETRY", "temp_c": 27.4, "humidity_pct": 64.0},
+        )
+        sens_with_dist = parse_arduino_line("SENS:DIST:42,TEMP:27.4,HUM:64")
+        self.assertEqual(
+            sens_with_dist,
+            {"event": "SENSOR_TELEMETRY", "distance_cm": 42.0, "temp_c": 27.4, "humidity_pct": 64.0},
         )
 
         pose = parse_arduino_line("POSE:OFFER_LOLLIPOP")

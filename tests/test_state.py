@@ -1,11 +1,11 @@
-"""Unit tests for the Baymax care state machine and decision tree."""
+"""Unit tests for the Hugo care state machine and decision tree."""
 
 import unittest
 
-from baymax.db import ProfileStore
-from baymax.events import EventType, normalize_event
-from baymax.identity import ONBOARDING_PROMPT, IdentityService
-from baymax.state import CareMode, CareStateMachine, UIState
+from hugo.db import ProfileStore
+from hugo.events import EventType, normalize_event
+from hugo.identity import ONBOARDING_PROMPT, IdentityService
+from hugo.state import CareMode, CareStateMachine, UIState
 
 
 class TestCareStateMachine(unittest.TestCase):
@@ -79,7 +79,7 @@ class TestCareStateMachine(unittest.TestCase):
     def test_exit_gate_blocks_until_satisfaction_phrase(self) -> None:
         self.store.create_user("Hiro")
         self.sm.handle_event(
-            normalize_event(EventType.USER_SPEECH, "mic", {"name": "Hiro", "text": "Hi Baymax"})
+            normalize_event(EventType.USER_SPEECH, "mic", {"name": "Hiro", "text": "Hi Hugo"})
         )
         self.assertTrue(self.sm.context.is_active)
 

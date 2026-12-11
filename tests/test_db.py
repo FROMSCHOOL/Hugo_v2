@@ -3,8 +3,8 @@
 import time
 import unittest
 
-from baymax.db import ProfileStore, SessionRecord
-from baymax.identity import IdentityService, extract_name_from_speech
+from hugo.db import ProfileStore, SessionRecord
+from hugo.identity import IdentityService, extract_name_from_speech
 
 
 class TestProfileStoreAndIdentity(unittest.TestCase):
@@ -30,10 +30,15 @@ class TestProfileStoreAndIdentity(unittest.TestCase):
     def test_onboarding_name_extraction_and_save(self) -> None:
         self.assertEqual(extract_name_from_speech("My name is Tadashi"), "Tadashi")
         self.assertEqual(extract_name_from_speech("I'm Honey Lemon"), "Honey")
+        self.assertEqual(extract_name_from_speech("Hi Hugo, it is Aarav"), "Aarav")
         profile = self.identity.complete_onboarding("My name is GoGo")
         self.assertIsNotNone(profile)
         self.assertEqual(profile.name, "Gogo")
         self.assertEqual(len(self.store.list_users()), 1)
+
+        # Common greetings must not be saved as a user's name
+        self.assertIsNone(self.identity.complete_onboarding("Hello"))
+        self.assertIsNone(self.identity.complete_onboarding("hi"))
 
     def test_save_and_fetch_session_history(self) -> None:
         user = self.store.create_user("Hiro")
