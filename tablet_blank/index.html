@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Hugo Stomach Display</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #050912;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+  <video id="tablet-camera" autoplay playsinline muted style="display:none;"></video>
+  <script src="/static/media.js"></script>
+  <script>
+    (function () {
+      if (!window.HugoMedia) return;
+
+      function startLiveAudioAndMic() {
+        window.HugoMedia.unlockAudio();
+        if (window.HugoMedia.isSpeechRecognitionSupported() && !window.HugoMedia.isListening()) {
+          window.HugoMedia.startListening({
+            onFinal(text) {
+              window.HugoMedia.sendJson({ type: "user_speech", text });
+            },
+          });
+        }
+      }
+
+      window.HugoMedia.onMessage((msg) => {
+        if (msg.type === "speak" && msg.audio_wav_b64) {
+          window.HugoMedia.playSpeechAudio(msg.audio_wav_b64, msg.lipsync_frames);
+        }
+      });
+
+      window.HugoMedia.connect();
+      startLiveAudioAndMic();
+      ["pointerdown", "keydown", "touchstart"].forEach((evt) => {
+        window.addEventListener(evt, startLiveAudioAndMic, { once: true, passive: true });
+      });
+    })();
+  </script>
+</body>
+</html>

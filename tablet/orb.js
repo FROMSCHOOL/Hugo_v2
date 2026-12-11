@@ -1,19 +1,33 @@
 /**
- * Fluid breathing blue orb renderer for the Baymax stomach tablet.
- * Adapts motion and glow to: IDLE, LISTENING, THINKING, SURFING, SPEAKING, LOLLIPOP_MODE, ALERT_CHECK, ONBOARDING.
+ * Gemini-Live-style rising light wave & atmospheric blue fog plume renderer.
+ * Fog wisps and fluid light curtains rise continuously from the bottom edge upward
+ * against the pure-black /tablet canvas and fade out smoothly as they ascend.
  */
 (function () {
   const canvas = document.getElementById("orb-canvas");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
 
+  let w = window.innerWidth;
+  let h = Math.min(420, Math.round(window.innerHeight * 0.55));
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = canvas.clientWidth || window.innerWidth;
+    h = canvas.clientHeight || Math.min(420, Math.round(window.innerHeight * 0.55));
+    canvas.width = Math.max(1, Math.floor(w * dpr));
+    canvas.height = Math.max(1, Math.floor(h * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
   const state = {
-    uiStatus: "IDLE",
+    uiStatus: "LISTENING",
     vocalAmp: 0.0,
-    phase: 0,
+    smoothAmp: 0.0,
   };
 
-  window.BaymaxOrb = {
+  window.HugoOrb = {
     setState(uiStatus) {
       state.uiStatus = String(uiStatus || "IDLE").toUpperCase();
     },
@@ -22,120 +36,142 @@
     },
   };
 
-  function drawOrb(ts) {
-    const t = ts * 0.001;
-    const w = canvas.width;
-    const h = canvas.height;
-    const cx = w / 2;
-    const cy = h / 2;
-    ctx.clearRect(0, 0, w, h);
-
-    let baseRadius = 92;
-    let breathAmp = 7;
-    let breathSpeed = 1.4;
-    let primaryColor = "#38bdf8";
-    let secondaryColor = "#1d4ed8";
-    let rippleCount = 1;
-
-    switch (state.uiStatus) {
-      case "LISTENING":
-        breathAmp = 11;
-        breathSpeed = 2.6;
-        primaryColor = "#60a5fa";
-        break;
+  function getPalette(st) {
+    switch (st) {
       case "THINKING":
-        breathAmp = 9;
-        breathSpeed = 3.2;
-        primaryColor = "#818cf8";
-        secondaryColor = "#312e81";
-        rippleCount = 2;
-        break;
+        return { left: "#38bdf8", center: "#818cf8", right: "#0284c7", intensity: 0.78, speed: 1.5 };
       case "SURFING":
-        breathAmp = 12;
-        breathSpeed = 4.0;
-        primaryColor = "#22d3ee";
-        secondaryColor = "#0369a1";
-        rippleCount = 3;
-        break;
+        return { left: "#06b6d4", center: "#38bdf8", right: "#7dd3fc", intensity: 0.88, speed: 2.0 };
       case "SPEAKING":
-        breathAmp = 6 + state.vocalAmp * 26;
-        breathSpeed = 5.0;
-        primaryColor = "#38bdf8";
-        secondaryColor = "#2563eb";
-        rippleCount = 2;
-        break;
+        return { left: "#0284c7", center: "#38bdf8", right: "#bae6fd", intensity: 1.0, speed: 2.4 };
       case "LOLLIPOP_MODE":
-        breathAmp = 10;
-        breathSpeed = 2.0;
-        primaryColor = "#f472b6";
-        secondaryColor = "#2563eb";
-        break;
+        return { left: "#f472b6", center: "#38bdf8", right: "#60a5fa", intensity: 0.85, speed: 1.4 };
       case "ALERT_CHECK":
-        breathAmp = 13;
-        breathSpeed = 4.5;
-        primaryColor = "#f59e0b";
-        secondaryColor = "#b45309";
-        rippleCount = 2;
-        break;
-      default:
-        break;
+        return { left: "#ef4444", center: "#f59e0b", right: "#38bdf8", intensity: 0.92, speed: 2.5 };
+      case "IDLE":
+        return { left: "#0369a1", center: "#0ea5e9", right: "#0284c7", intensity: 0.52, speed: 0.8 };
+      default: // LISTENING / ONBOARDING
+        return { left: "#0284c7", center: "#38bdf8", right: "#7dd3fc", intensity: 0.82, speed: 1.3 };
     }
+  }
 
-    const pulse = Math.sin(t * breathSpeed) * breathAmp;
-    const radius = baseRadius + pulse + (state.uiStatus === "SPEAKING" ? state.vocalAmp * 18 : 0);
+  // Rising fog wisps that continuously travel from bottom (progress=0) upward (progress=1)
+  const WISPS = Array.from({ length: 7 }, (_, i) => ({
+    xNorm: 0.14 + (i / 6) * 0.72,
+    phase: i * 0.143,
+    driftAmp: 26 + (i % 3) * 14,
+    rxNorm: 0.16 + (i % 2) * 0.06,
+    ryBase: 64 + (i % 3) * 18,
+  }));
 
-    // Outer wave / scan ripples (especially visible in SURFING & THINKING)
-    for (let i = 0; i < rippleCount; i++) {
-      const waveOffset = ((t * (state.uiStatus === "SURFING" ? 0.9 : 0.45) + i / rippleCount) % 1);
-      const rRadius = radius + waveOffset * 48;
-      const alpha = (1 - waveOffset) * 0.35;
-      ctx.beginPath();
-      ctx.arc(cx, cy, rRadius, 0, Math.PI * 2);
-      ctx.strokeStyle = primaryColor;
-      ctx.globalAlpha = alpha;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-
-    // Fluid radial gradient sphere
-    const grad = ctx.createRadialGradient(
-      cx - radius * 0.28,
-      cy - radius * 0.28,
-      radius * 0.12,
-      cx,
-      cy,
-      radius
-    );
-    grad.addColorStop(0, "#e0f2fe");
-    grad.addColorStop(0.35, primaryColor);
-    grad.addColorStop(1, secondaryColor);
-
+  function drawPlume(cx, cy, rx, ry, color, alpha) {
+    if (alpha <= 0.005 || rx <= 1 || ry <= 1) return;
     ctx.save();
-    ctx.shadowColor = primaryColor;
-    ctx.shadowBlur = 32 + (state.uiStatus === "SPEAKING" ? state.vocalAmp * 24 : 0);
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    g.addColorStop(0, color);
+    g.addColorStop(0.45, color);
+    g.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.fillStyle = g;
     ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
-    // Subtle organic fluid contour
-    const points = 64;
-    for (let i = 0; i <= points; i++) {
-      const angle = (i / points) * Math.PI * 2;
-      const wobble =
-        Math.sin(angle * 3 + t * 2.2) * (state.uiStatus === "SURFING" ? 4.5 : 2.0) +
-        Math.cos(angle * 5 - t * 1.6) * 1.5;
-      const r = radius + wobble;
-      const x = cx + Math.cos(angle) * r;
-      const y = cy + Math.sin(angle) * r;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+  function drawRisingLightCurtain(t, pal, amp) {
+    // Fluid wave silhouette anchored at bottom, rising upward into a vertical gradient fog
+    const baseHeight = h * (0.28 + amp * 0.34);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    const steps = 36;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const x = u * w;
+      const edgeBell = Math.sin(u * Math.PI); // taller in center, tapers at screen edges
+      const wave1 = Math.sin(u * 4.2 + t * pal.speed * 1.4) * (18 + amp * 34);
+      const wave2 = Math.cos(u * 7.5 - t * pal.speed * 1.9) * (10 + amp * 22);
+      const y = h - Math.max(18, (baseHeight + wave1 + wave2) * (0.35 + 0.65 * edgeBell));
+      ctx.lineTo(x, y);
     }
+    ctx.lineTo(w, h);
     ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, h - baseHeight - 40, 0, h);
+    grad.addColorStop(0, "rgba(56, 189, 248, 0)");
+    grad.addColorStop(0.45, pal.center);
+    grad.addColorStop(0.85, pal.right);
+    grad.addColorStop(1, "#e0f2fe");
+    ctx.globalAlpha = pal.intensity * (0.34 + amp * 0.28);
     ctx.fillStyle = grad;
     ctx.fill();
     ctx.restore();
-
-    requestAnimationFrame(drawOrb);
   }
 
-  requestAnimationFrame(drawOrb);
+  function render(ts) {
+    const t = ts * 0.001;
+    state.smoothAmp += (state.vocalAmp - state.smoothAmp) * 0.22;
+    ctx.clearRect(0, 0, w, h);
+
+    const pal = getPalette(state.uiStatus);
+    const amp = state.smoothAmp;
+
+    ctx.save();
+    ctx.filter = "blur(28px)";
+    ctx.globalCompositeOperation = "screen";
+
+    // 1. Rising fluid light wave curtain from bottom
+    drawRisingLightCurtain(t, pal, amp);
+
+    // 2. Bottom horizon glow anchor
+    drawPlume(
+      w * 0.5 + Math.sin(t * pal.speed * 0.5) * (w * 0.03),
+      h + 12,
+      w * 0.52,
+      78 + amp * 68,
+      pal.center,
+      pal.intensity * 0.72
+    );
+
+    // 3. Continuous bottom-to-top rising fog plumes that fade as they ascend
+    for (let i = 0; i < WISPS.length; i++) {
+      const wisp = WISPS[i];
+      const progress = (t * (0.18 + pal.speed * 0.08) + wisp.phase) % 1; // 0 = bottom, 1 = top
+      const travel = h * (0.48 + amp * 0.32);
+      const cy = h + 16 - progress * travel;
+      const cx = w * wisp.xNorm + Math.sin(t * pal.speed + i * 1.7) * wisp.driftAmp;
+      const fadeIn = Math.min(1, progress * 3.5);
+      const fadeOut = Math.pow(1 - progress, 1.35);
+      const alpha = pal.intensity * (0.42 + amp * 0.35) * fadeIn * fadeOut;
+      const color = i % 3 === 0 ? pal.left : i % 3 === 1 ? pal.center : pal.right;
+      drawPlume(
+        cx,
+        cy,
+        w * wisp.rxNorm * (1 + progress * 0.35),
+        wisp.ryBase + amp * 48 + progress * 36,
+        color,
+        alpha
+      );
+    }
+
+    // 4. Bright sky-white core rising from bottom center during speech
+    if (amp > 0.05 || state.uiStatus === "SPEAKING") {
+      drawPlume(
+        w * 0.5 + Math.sin(t * pal.speed * 1.2) * 18,
+        h + 8 - (24 + amp * 80),
+        w * 0.2,
+        48 + amp * 72,
+        "#ffffff",
+        0.22 + amp * 0.42
+      );
+    }
+
+    ctx.restore();
+    requestAnimationFrame(render);
+  }
+
+  requestAnimationFrame(render);
 })();
