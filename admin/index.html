@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hugo Central Brain · Admin Dashboard</title>
+  <link rel="stylesheet" href="/admin-static/styles.css" />
+</head>
+<body>
+  <div class="vercel-shell">
+    <!-- Vercel-Style Top Navigation -->
+    <header class="nav-bar">
+      <div class="nav-left">
+        <span class="vercel-tri" aria-hidden="true">▲</span>
+        <span class="nav-sep">/</span>
+        <span class="nav-brand">hugo-central-brain</span>
+        <span class="env-pill">production</span>
+        <span class="live-pill" id="ws-pill"><span class="dot" id="ws-dot"></span><span id="ws-text">Connecting</span></span>
+        <span class="tts-pill" id="tts-pill">TTS: Checking…</span>
+      </div>
+
+      <div class="nav-actions">
+        <button id="btn-admin-voice" class="btn-outline" type="button" title="Toggle auto-playback in Admin">🔊 Admin Voice: Auto</button>
+        <a href="/tablet" target="_blank" class="btn-outline">Open /tablet ↗</a>
+        <button id="btn-refresh" class="btn-outline" type="button">Refresh</button>
+        <button id="btn-reset-session" class="btn-outline" type="button">Reset Session</button>
+        <button id="btn-reconnect-serial" class="btn-outline" type="button">Reconnect USB</button>
+        <button id="btn-interrupt" class="btn-danger-outline" type="button">Stop Speech</button>
+      </div>
+    </header>
+
+    <!-- Metric Strip -->
+    <section class="metrics-grid">
+      <div class="metric-card">
+        <div class="metric-label">FSM State</div>
+        <div class="metric-value" id="kpi-state">IDLE</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Active User</div>
+        <div class="metric-value" id="kpi-user">None</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Care Mode</div>
+        <div class="metric-value" id="kpi-mode">NONE</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Priority Queue</div>
+        <div class="metric-value" id="kpi-queue">0</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Serial / Arm</div>
+        <div class="metric-value" id="kpi-serial">mock · REST</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Sensors (D · T · H)</div>
+        <div class="metric-value" id="kpi-sensors">-- · -- · --</div>
+      </div>
+    </section>
+
+    <!-- Live Pipeline Monitor: Hack Club AI + WebSurfer + Chatterbox-Turbo TTS -->
+    <section class="pipeline-grid">
+      <div class="pipe-card">
+        <div class="pipe-head">
+          <span class="pipe-title">1. Hack Club AI (Request &amp; Response)</span>
+          <div class="pipe-actions">
+            <span class="pipe-status" id="pipe-ai-status">Idle</span>
+            <button type="button" class="arrow-btn" data-target="pipe-ai-detail" title="Show interior process">▸</button>
+          </div>
+        </div>
+        <div class="pipe-body" id="pipe-ai-body">Waiting for user input…</div>
+        <pre class="pipe-detail hidden" id="pipe-ai-detail">No AI request yet.</pre>
+      </div>
+      <div class="pipe-card">
+        <div class="pipe-head">
+          <span class="pipe-title">2. WebSurfer (Live Lookup)</span>
+          <div class="pipe-actions">
+            <span class="pipe-status" id="pipe-surf-status">Idle</span>
+            <button type="button" class="arrow-btn" data-target="pipe-surf-detail" title="Show interior process">▸</button>
+          </div>
+        </div>
+        <div class="pipe-body" id="pipe-surf-body">Standby</div>
+        <pre class="pipe-detail hidden" id="pipe-surf-detail">No web surfing lookup yet.</pre>
+      </div>
+      <div class="pipe-card">
+        <div class="pipe-head">
+          <span class="pipe-title">3. Chatterbox-Turbo (350M) TTS</span>
+          <div class="pipe-actions">
+            <span class="pipe-status" id="pipe-tts-status">Preloading…</span>
+            <button type="button" class="arrow-btn" data-target="pipe-tts-detail" title="Show interior process">▸</button>
+          </div>
+        </div>
+        <div class="pipe-body" id="pipe-tts-body">Loading weights onto CUDA…</div>
+        <pre class="pipe-detail hidden" id="pipe-tts-detail">Waiting for TTS synthesis…</pre>
+      </div>
+    </section>
+
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace-grid">
+      <!-- Left Column: AI Chatbot + Collapsible < > Inside Work Traces -->
+      <section class="panel panel-tall">
+        <div class="panel-head">
+          <div>
+            <h2>AI Brain &amp; <code>&lt; &gt;</code> Inside Work Inspector</h2>
+            <p class="panel-sub">Hack Club AI reasoning, WebSurfer lookups, Chatterbox-Turbo 350M (male.wav), &amp; 40ms lip-sync</p>
+          </div>
+          <span class="count-pill" id="pill-clients">Tablet: 0 · Admin: 1</span>
+        </div>
+
+        <div class="chat-feed" id="conversation-feed"></div>
+        <div class="interim-bar hidden" id="admin-interim"></div>
+
+        <form class="cmd-bar" id="admin-chat-form">
+          <button type="button" id="btn-admin-mic" class="btn-outline" title="Hands-Free Live Mic">🟢 Live Mic</button>
+          <input id="admin-chat-input" type="text" placeholder="Speak or type to Hugo Brain (e.g. 'My name is Hiro', 'Search sleep tips')…" autocomplete="off" />
+          <button type="submit" class="btn-solid">Send</button>
+          <button type="button" id="btn-sim-ow" class="btn-danger-solid">Ow!</button>
+          <button type="button" id="btn-sim-exit" class="btn-green-solid">Satisfied Exit</button>
+        </form>
+      </section>
+
+      <!-- Right Column: Terminal Logs, Simulators/Serial, and SQLite Database Browser -->
+      <section class="right-col">
+        <!-- Tabbed Inspector (Logs / Database / Simulators & Serial) -->
+        <div class="panel panel-tall">
+          <div class="panel-head">
+            <div class="tabs" id="right-tabs">
+              <button type="button" class="tab active" data-panel="panel-logs">Terminal Logs</button>
+              <button type="button" class="tab" data-panel="panel-db">SQLite Memory</button>
+              <button type="button" class="tab" data-panel="panel-sim">Simulators &amp; Serial</button>
+            </div>
+            <button type="button" id="btn-clear-logs" class="btn-xs">Clear Logs</button>
+          </div>
+
+          <!-- Terminal Logs Panel -->
+          <div class="tab-panel active" id="panel-logs">
+            <pre class="terminal" id="terminal-logs"></pre>
+          </div>
+
+          <!-- SQLite Database Panel -->
+          <div class="tab-panel" id="panel-db">
+            <div class="sub-tabs" id="db-tabs">
+              <button type="button" class="sub-tab active" data-tab="users">users</button>
+              <button type="button" class="sub-tab" data-tab="sessions">care_sessions</button>
+              <button type="button" class="sub-tab" data-tab="sensors">sensor_logs</button>
+              <button type="button" class="sub-tab" data-tab="traces">raw_traces</button>
+            </div>
+            <div class="memory-view" id="memory-view"></div>
+          </div>
+
+          <!-- Simulators & Serial TX/RX Panel -->
+          <div class="tab-panel" id="panel-sim">
+            <div class="sim-section">
+              <div class="mini-label">Event Simulators (Priority Queue)</div>
+              <div class="sim-grid">
+                <button type="button" class="btn-sim" data-sim="proximity">Proximity (55cm)</button>
+                <button type="button" class="btn-sim" data-sim="sensor_tick_ok">DHT Normal (24°C)</button>
+                <button type="button" class="btn-sim" data-sim="sensor_tick_hot">DHT Anomaly (36.5°C)</button>
+                <button type="button" class="btn-sim" data-arm="WAVE">ARM: WAVE</button>
+                <button type="button" class="btn-sim" data-arm="OFFER_LOLLIPOP">ARM: OFFER_LOLLIPOP</button>
+                <button type="button" class="btn-sim" data-arm="POINT_UI">ARM: POINT_UI</button>
+                <button type="button" class="btn-sim" data-arm="COMFORT_REACH">ARM: COMFORT_REACH</button>
+                <button type="button" class="btn-sim" data-arm="REST">ARM: REST</button>
+              </div>
+            </div>
+            <div class="serial-split">
+              <div>
+                <div class="mini-label">Serial TX (Laptop → Mega 115200)</div>
+                <pre class="mini-term" id="serial-tx"></pre>
+              </div>
+              <div>
+                <div class="mini-label">Serial RX (Mega → Laptop)</div>
+                <pre class="mini-term" id="serial-rx"></pre>
+              </div>
+            </div>
+            <div class="sim-group" style="margin-top:12px;">
+              <div class="mini-label">Mobility · L298N Drive, 2x Ultrasonic &amp; Follow-Me</div>
+              <div class="sim-row">
+                <button type="button" class="btn-sim drive-mode" data-mode="MANUAL">Manual</button>
+                <button type="button" class="btn-sim drive-mode" data-mode="OBSTACLE_AVOID">Obstacle Avoid</button>
+                <button type="button" class="btn-sim drive-mode" data-mode="FOLLOW_ME">Follow Me</button>
+                <button type="button" class="btn-sim drive-mode" data-mode="STOPPED">Stop Base</button>
+              </div>
+              <div class="sim-row" style="margin-top:6px;">
+                <button type="button" class="btn-sim drive-cmd" data-cmd="FORWARD">▲ Forward</button>
+                <button type="button" class="btn-sim drive-cmd" data-cmd="LEFT">◀ Left</button>
+                <button type="button" class="btn-sim drive-cmd" data-cmd="STOP">■ Stop</button>
+                <button type="button" class="btn-sim drive-cmd" data-cmd="RIGHT">▶ Right</button>
+                <button type="button" class="btn-sim drive-cmd" data-cmd="BACKWARD">▼ Back</button>
+              </div>
+              <div class="mini-label" id="drive-status" style="margin-top:6px;">Drive: STOPPED · L=--cm R=--cm · Cam=--</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/admin-static/app.js"></script>
+</body>
+</html>
