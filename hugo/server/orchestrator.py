@@ -1,0 +1,639 @@
+"""Central orchestrator wiring event bus, state machine, AI, TTS, Arduino, and tablet."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import time
+import uuid
+from collections import deque
+from typing import Any, Awaitable, Callable
+
+from hugo.ai.client import AIResponse, HackClubAIClient, build_context_messages
+from hugo.ai.surfing import WebSurfer
+from hugo.config import HugoSettings
+from hugo.db.store import ProfileStore, SessionRecord
+from hugo.drive import DriveController, analyze_frame_for_follow_and_obstacle
+from hugo.events.bus import AsyncEventBus
+from hugo.events.models import HugoEvent, EventType
+from hugo.identity.recognizer import IdentityService
+from hugo.identity.vision import extract_face_embedding_from_b64
+from hugo.sensors.scheduler import ScheduledSensorLoop, SensorReading
+from hugo.serial_bridge.bridge import ArduinoSerialBridge
+from hugo.server.log_buffer import get_live_log_buffer
+from hugo.state.machine import CareStateMachine, RoutingDecision, UIState
+from hugo.stt import OfflineSTTEngine
+from hugo.tts.engine import ChatterboxTurboEngine, split_sentences
+from hugo.tts.lipsync import extract_lipsync_frames
+
+logger = logging.getLogger(__name__)
+
+TabletBroadcaster = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+class HugoOrchestrator:
+    """Coordinates all Hugo subsystems on the laptop server."""
+
+    def __init__(
+        self,
+        settings: HugoSettings | None = None,
+        *,
+        broadcaster: TabletBroadcaster | None = None,
+        admin_broadcaster: TabletBroadcaster | None = None,
+        ai_client: HackClubAIClient | None = None,
+        web_surfer: WebSurfer | None = None,
+        tts_engine: ChatterboxTurboEngine | None = None,
+        store: ProfileStore | None = None,
+    ) -> None:
+        self.settings = settings or HugoSettings.from_env()
+        self.broadcaster = broadcaster
+        self.admin_broadcaster = admin_broadcaster
+        self.log_buffer = get_live_log_buffer()
+        self.traces: deque[dict[str, Any]] = deque(maxlen=100)
+        self.tts_ready: bool = self.settings.tts_backend == "mock"
+        self._speak_task: asyncio.Task[None] | None = None
+
+        self.store = store or ProfileStore(self.settings.db_path)
+        self.bus = AsyncEventBus()
+        self.identity = IdentityService(self.store)
+        self.state_machine = CareStateMachine(
+            self.identity,
+            high_pain_threshold=self.settings.high_pain_threshold,
+        )
+        self.sensor_loop = ScheduledSensorLoop(
+            self.bus,
+            self.store,
+            interval_seconds=self.settings.sensor_tick_seconds,
+        )
+        self.arduino = ArduinoSerialBridge(
+            self.bus,
+            self.sensor_loop,
+            port=self.settings.serial_port,
+            baud=self.settings.serial_baud,
+            mock=self.settings.mock_serial,
+            proximity_threshold_cm=self.settings.proximity_threshold_cm,
+        )
+        self.ai_client = ai_client or HackClubAIClient(
+            base_url=self.settings.ai_base_url,
+            api_key=self.settings.ai_api_key,
+            model=self.settings.ai_model,
+            timeout_seconds=self.settings.ai_timeout_seconds,
+        )
+        self.web_surfer = web_surfer or WebSurfer(
+            base_url=self.settings.ai_base_url,
+            api_key=self.settings.ai_api_key,
+        )
+        self.tts = tts_engine or ChatterboxTurboEngine(
+            backend=self.settings.tts_backend,
+            device=self.settings.tts_device,
+            model_id=self.settings.tts_model_id,
+            model_path=self.settings.tts_model_path or None,
+            prompt_audio_path=self.settings.tts_prompt_audio or None,
+            temperature=self.settings.tts_temperature,
+            top_p=self.settings.tts_top_p,
+            repetition_penalty=self.settings.tts_repetition_penalty,
+        )
+        self.stt = OfflineSTTEngine()
+        self.stt_ready = False
+        self.drive = DriveController()
+
+        self.bus.subscribe(self.process_event)
+
+    async def start(self) -> None:
+        """Start event bus, sensor scheduler, and Arduino serial bridge."""
+        try:
+            self.log_buffer.bind_loop(asyncio.get_running_loop())
+        except RuntimeError:
+            pass
+        self.bus.start()
+        self.sensor_loop.start()
+        await self.arduino.start()
+        await self.arduino.send_led_state(UIState.IDLE.value, 0.0)
+        await self.arduino.send_arm_gesture("REST")
+        if self.settings.tts_backend != "mock":
+            asyncio.create_task(self._preload_tts_task(), name="tts-preload")
+            asyncio.create_task(self._preload_stt_task(), name="stt-preload")
+
+    async def _preload_tts_task(self) -> None:
+        ok = await asyncio.to_thread(self.tts.preload)
+        self.tts_ready = ok
+        await self._push_admin({"type": "admin_event", "event": "TTS_READY", "tts_ready": ok})
+
+    async def _preload_stt_task(self) -> None:
+        try:
+            await asyncio.to_thread(self.stt.preload)
+            self.stt_ready = True
+        except Exception as exc:
+            logger.warning("Offline STT preload failed: %s", exc)
+            self.stt_ready = False
+        await self._push_admin({"type": "admin_event", "event": "STT_READY", "stt_ready": self.stt_ready})
+
+    async def stop(self) -> None:
+        """Stop all background loops and close SQLite store."""
+        await self.interrupt_speech()
+        await self.sensor_loop.stop()
+        await self.arduino.stop()
+        await self.bus.stop()
+        self.store.close()
+
+    async def interrupt_speech(self) -> bool:
+        """Cancel any active speech/lip-sync task for immediate barge-in."""
+        if self._speak_task is not None and not self._speak_task.done():
+            self._speak_task.cancel()
+            try:
+                await self._speak_task
+            except asyncio.CancelledError:
+                pass
+            self._speak_task = None
+            await self.arduino.send_led_state(UIState.LISTENING.value, 0.0)
+            self.state_machine.context.ui_state = UIState.LISTENING
+            await self._push_admin({"type": "admin_event", "event": "SPEECH_INTERRUPTED"})
+            return True
+        return False
+
+    async def _push_tablet(self, payload: dict[str, Any]) -> None:
+        if self.broadcaster is not None:
+            await self.broadcaster(payload)
+        if self.admin_broadcaster is not None:
+            await self.admin_broadcaster(payload)
+
+    async def _push_admin(self, payload: dict[str, Any]) -> None:
+        if self.admin_broadcaster is not None:
+            await self.admin_broadcaster(payload)
+
+    async def _emit_trace(self, trace: dict[str, Any]) -> None:
+        trace.setdefault("id", f"tr_{uuid.uuid4().hex[:8]}")
+        trace.setdefault("ts", time.time())
+        self.traces.append(trace)
+        await self._push_admin({"type": "admin_trace", "trace": trace})
+
+    def get_telemetry_snapshot(self) -> dict[str, Any]:
+        """Return latest sensor telemetry merged with hardware connection state."""
+        reading = self.sensor_loop.latest_reading.to_dict()
+        reading["arduino_mock"] = self.arduino._mock
+        reading["serial_status"] = self.arduino.serial_status
+        reading["arm_pose"] = self.arduino.latest_pose
+        reading["drive"] = self.drive.snapshot()
+        return reading
+
+    def get_admin_snapshot(self) -> dict[str, Any]:
+        """Return full monitoring snapshot for the laptop Admin Panel."""
+        ctx = self.state_machine.context
+        users = self.store.list_users()
+        sessions = self.store.list_recent_sessions(limit=25)
+        sensor_logs = self.store.list_recent_sensor_logs(limit=40)
+        return {
+            "ui_status": ctx.ui_state.value,
+            "care_mode": ctx.care_mode.value,
+            "eye_expression": ctx.eye_expression.value,
+            "session_active": ctx.is_active,
+            "session_id": ctx.session_id,
+            "active_user": ctx.active_user.name if ctx.active_user else None,
+            "active_person_id": ctx.active_user.person_id if ctx.active_user else None,
+            "offer_lollipop": ctx.offer_lollipop,
+            "pain_rating": ctx.pain_rating,
+            "satisfaction_rating": ctx.satisfaction_rating,
+            "queue_depth": self.bus.pending_count,
+            "telemetry": self.get_telemetry_snapshot(),
+            "serial_tx": self.arduino.sent_commands[-40:],
+            "serial_rx": self.arduino.recent_rx[-40:],
+            "history_turns": list(ctx.history_turns[-20:]),
+            "users": [
+                {
+                    "person_id": u.person_id,
+                    "name": u.name,
+                    "preferences": u.preferences,
+                    "baseline": u.baseline,
+                    "has_face": u.face_embedding is not None,
+                    "created_at": u.created_at,
+                }
+                for u in users
+            ],
+            "sessions": [
+                {
+                    "session_id": s.session_id,
+                    "person_id": s.person_id,
+                    "started_at": s.started_at,
+                    "ended_at": s.ended_at,
+                    "pain_rating": s.pain_rating,
+                    "satisfaction_rating": s.satisfaction_rating,
+                    "offered_lollipop": s.offered_lollipop,
+                    "satisfaction_confirmed": s.satisfaction_confirmed,
+                    "summary": s.summary,
+                }
+                for s in sessions
+            ],
+            "sensor_logs": sensor_logs,
+            "logs": self.log_buffer.recent(120),
+            "traces": list(self.traces),
+            "tts_ready": self.tts_ready,
+            "tts_backend": self.settings.tts_backend,
+        }
+
+    async def process_event(self, event: HugoEvent) -> None:
+        """Handle a single normalized event from the AsyncEventBus."""
+        if event.event_type == EventType.CAMERA_FRAME:
+            frame_b64 = str(event.payload.get("frame_b64", ""))
+            track = await asyncio.to_thread(analyze_frame_for_follow_and_obstacle, frame_b64)
+            self.drive.update_vision(track)
+            emb = await asyncio.to_thread(extract_face_embedding_from_b64, frame_b64)
+            if emb is not None and self.state_machine.context.active_user is None:
+                match = self.identity.identify(face_embedding=emb)
+                if match.matched and match.profile is not None:
+                    self.state_machine.context.start(match.profile)
+                    logger.info("Camera recognized user %s (score=%.2f)", match.profile.name, match.confidence)
+                    await self._push_admin({
+                        "type": "admin_event",
+                        "event": "FACE_RECOGNIZED",
+                        "user": match.profile.name,
+                        "confidence": round(match.confidence, 3),
+                    })
+            return
+
+        if event.event_type in (EventType.AUDIO_DISTRESS, EventType.USER_SPEECH):
+            await self.interrupt_speech()
+            if event.event_type == EventType.USER_SPEECH:
+                spoken_lower = str(event.payload.get("text", "")).lower()
+                if any(p in spoken_lower for p in ("follow me", "come with me", "stay with me")):
+                    self.drive.set_mode("FOLLOW_ME")
+                elif any(p in spoken_lower for p in ("stop following", "stop moving", "stay here", "freeze")):
+                    self.drive.set_mode("STOPPED")
+                elif any(p in spoken_lower for p in ("avoid obstacle", "roam", "patrol")):
+                    self.drive.set_mode("OBSTACLE_AVOID")
+        elif event.event_type == EventType.SCHEDULED_TICK:
+            readings = event.payload.get("readings", {})
+            if isinstance(readings, dict) and ("left_cm" in readings or "right_cm" in readings):
+                self.drive.update_ultrasonic(readings.get("left_cm"), readings.get("right_cm"))
+
+        await self._push_admin({
+            "type": "admin_event",
+            "event": event.event_type.value,
+            "priority": int(event.priority),
+            "source": event.source,
+            "payload": {k: v for k, v in event.payload.items() if k != "pcm16_bytes"},
+        })
+
+        decision = self.state_machine.handle_event(event)
+        ctx = self.state_machine.context
+
+        if decision.action == "none":
+            return
+
+        if decision.action == "silent_log":
+            readings = event.payload.get("readings", {})
+            self.store.log_sensor_reading(
+                readings,
+                person_id=ctx.active_user.person_id if ctx.active_user else None,
+                anomaly=False,
+            )
+            await self._push_tablet(
+                {
+                    "type": "telemetry",
+                    "telemetry": self.get_telemetry_snapshot(),
+                }
+            )
+            return
+
+        if decision.action == "onboard_prompt":
+            await self.arduino.send_arm_gesture("WAVE")
+            await self._push_tablet(
+                {
+                    "type": "ui_state",
+                    "ui_status": UIState.ONBOARDING.value,
+                    "eye_expression": decision.eye_expression.value,
+                    "active_user": None,
+                    "prompt": decision.spoken_override,
+                }
+            )
+            await self._speak_and_sync(
+                spoken_text=decision.spoken_override,
+                eye_expression=decision.eye_expression.value,
+                ui_status=UIState.SPEAKING.value,
+                post_ui_status=UIState.ONBOARDING.value,
+            )
+            return
+
+        if decision.action == "close_session":
+            await self._speak_and_sync(
+                spoken_text=decision.spoken_override,
+                eye_expression=decision.eye_expression.value,
+                ui_status=UIState.SPEAKING.value,
+                post_ui_status=UIState.IDLE.value,
+            )
+            if ctx.active_user is not None and ctx.session_id is not None:
+                record = SessionRecord(
+                    session_id=ctx.session_id,
+                    person_id=ctx.active_user.person_id,
+                    started_at=ctx.started_at or time.time(),
+                    ended_at=time.time(),
+                    pain_rating=ctx.pain_rating,
+                    satisfaction_rating=ctx.satisfaction_rating,
+                    offered_lollipop=ctx.offer_lollipop,
+                    satisfaction_confirmed=True,
+                    summary="Session completed with user confirmation.",
+                    sensor_snapshot=ctx.last_sensor_snapshot,
+                )
+                self.store.save_session(record)
+            ctx.reset()
+            await self.arduino.send_led_state(UIState.IDLE.value, 0.0)
+            await self.arduino.send_arm_gesture("REST")
+            await self._push_tablet(
+                {
+                    "type": "session_closed",
+                    "ui_status": UIState.IDLE.value,
+                    "eye_expression": "calm",
+                }
+            )
+            return
+
+        if decision.action == "ai_reason":
+            await self._run_ai_pipeline(decision)
+
+    async def _run_ai_pipeline(self, decision: RoutingDecision) -> None:
+        ctx = self.state_machine.context
+        user = ctx.active_user
+
+        # Update UI to THINKING or SURFING while fetching
+        await self.arduino.send_led_state(decision.ui_state.value, 0.0)
+        await self._push_tablet(
+            {
+                "type": "ui_state",
+                "ui_status": decision.ui_state.value,
+                "eye_expression": decision.eye_expression.value,
+                "active_user": user.name if user else None,
+            }
+        )
+
+        search_context = ""
+        if decision.needs_surfing:
+            await self._push_admin({
+                "type": "admin_pipeline",
+                "stage": "surfing",
+                "status": "Surfing...",
+                "detail": decision.prompt_text,
+            })
+            t_surf = time.time()
+            search_context = await self.web_surfer.surf(decision.prompt_text)
+            await self._push_admin({
+                "type": "admin_pipeline",
+                "stage": "surfing",
+                "status": f"Done ({time.time() - t_surf:.2f}s)" if search_context else "Empty",
+                "detail": search_context[:220] if search_context else "No results",
+            })
+
+        recent_sessions = (
+            self.store.get_user_sessions(user.person_id, limit=3)
+            if user is not None
+            else []
+        )
+        messages = build_context_messages(
+            user_prompt=decision.prompt_text,
+            profile=user,
+            sensor_readings=ctx.last_sensor_snapshot or self.sensor_loop.latest_reading.to_dict(),
+            recent_sessions=recent_sessions,
+            history_turns=ctx.history_turns,
+            search_context=search_context,
+            care_mode=ctx.care_mode.value,
+        )
+
+        await self._push_admin({
+            "type": "admin_pipeline",
+            "stage": "ai",
+            "status": f"Requesting {self.settings.ai_model}…",
+            "request": decision.prompt_text,
+            "response": "",
+        })
+        t_ai = time.time()
+        try:
+            ai_resp = await self.ai_client.complete(
+                messages,
+                default_offer_lollipop=decision.offer_lollipop,
+                default_show_rating=decision.show_rating,
+            )
+            await self._push_admin({
+                "type": "admin_pipeline",
+                "stage": "ai",
+                "status": f"200 OK ({time.time() - t_ai:.2f}s)",
+                "request": decision.prompt_text,
+                "response": ai_resp.raw_response or ai_resp.spoken_text,
+            })
+        except Exception as exc:
+            logger.warning("Hack Club AI call failed (%s); using supportive fallback.", exc)
+            await self._push_admin({
+                "type": "admin_pipeline",
+                "stage": "ai",
+                "status": f"Fallback ({type(exc).__name__})",
+                "request": decision.prompt_text,
+                "response": str(exc),
+            })
+            if search_context:
+                fallback_spoken = f"Here is what I found{', ' + user.name if user else ''}. {search_context[:260]}"
+            elif decision.anomaly_summary:
+                fallback_spoken = (
+                    f"{user.name + ', ' if user else ''}I noticed a sensor change: {decision.anomaly_summary}. "
+                    "How are you feeling right now?"
+                )
+            else:
+                fallback_spoken = (
+                    f"I am right here with you{', ' + user.name if user else ''}. "
+                    "[sigh] Let us take a slow breath together."
+                )
+            ai_resp = AIResponse(
+                spoken_text=fallback_spoken,
+                ui_status=UIState.LOLLIPOP_MODE.value if decision.offer_lollipop else UIState.SPEAKING.value,
+                eye_expression="caring",
+                arm_gesture="OFFER_LOLLIPOP" if decision.offer_lollipop else "REST",
+                offer_lollipop=decision.offer_lollipop,
+                show_rating=True,
+                results_summary=search_context or decision.anomaly_summary or "Care check-in active.",
+                training_or_care_steps=[
+                    "Inhale slowly for 4 seconds.",
+                    "Exhale gently for 6 seconds.",
+                    "Rate your comfort below when ready.",
+                ],
+            )
+
+        ctx.offer_lollipop = ctx.offer_lollipop or ai_resp.offer_lollipop
+        ctx.show_rating = ctx.show_rating or ai_resp.show_rating
+        ctx.history_turns.append({"role": "user", "content": decision.prompt_text})
+        ctx.history_turns.append({"role": "assistant", "content": ai_resp.spoken_text})
+
+        if ai_resp.offer_lollipop:
+            arm_cmd = "OFFER_LOLLIPOP"
+        elif decision.needs_surfing:
+            arm_cmd = "POINT_UI"
+        elif ctx.care_mode.value in ("TRIAGE_AND_COMFORT", "ALERT_CHECK"):
+            arm_cmd = "COMFORT_REACH"
+        else:
+            arm_cmd = ai_resp.arm_gesture or "REST"
+        await self.arduino.send_arm_gesture(arm_cmd)
+
+        await self._emit_trace({
+            "kind": "AI_REASONING",
+            "user": user.name if user else "Guest",
+            "prompt": decision.prompt_text,
+            "ui_state": decision.ui_state.value,
+            "care_mode": ctx.care_mode.value,
+            "needs_surfing": decision.needs_surfing,
+            "search_context": search_context,
+            "reasoning_text": ai_resp.reasoning_text,
+            "raw_response": ai_resp.raw_response,
+            "spoken_text": ai_resp.spoken_text,
+            "eye_expression": ai_resp.eye_expression,
+            "arm_gesture": arm_cmd,
+            "offer_lollipop": ai_resp.offer_lollipop,
+            "results_summary": ai_resp.results_summary,
+            "training_steps": ai_resp.training_or_care_steps,
+        })
+
+        await self._speak_and_sync(
+            spoken_text=ai_resp.spoken_text,
+            eye_expression=ai_resp.eye_expression,
+            ui_status=UIState.SPEAKING.value,
+            post_ui_status=(
+                UIState.LOLLIPOP_MODE.value if ai_resp.offer_lollipop else UIState.LISTENING.value
+            ),
+            ai_response=ai_resp,
+        )
+
+    async def _speak_and_sync(
+        self,
+        *,
+        spoken_text: str,
+        eye_expression: str,
+        ui_status: str,
+        post_ui_status: str,
+        ai_response: AIResponse | None = None,
+    ) -> None:
+        chunks = split_sentences(spoken_text) or [spoken_text]
+        total_chunks = len(chunks)
+        t_start = time.time()
+
+        await self._push_admin({
+            "type": "admin_pipeline",
+            "stage": "tts",
+            "status": f"Synthesizing 1/{total_chunks} ({self.settings.tts_backend})…",
+            "detail": spoken_text,
+        })
+
+        next_task: asyncio.Task[Any] | None = None
+        total_dur = 0.0
+        total_frames = 0
+        last_voice = self.tts.voice
+        last_sr = 24000
+
+        try:
+            for idx, chunk_text in enumerate(chunks):
+                if next_task is not None:
+                    speech = await next_task
+                    next_task = None
+                else:
+                    speech = await asyncio.to_thread(self.tts.synthesize, chunk_text)
+
+                if idx + 1 < total_chunks:
+                    next_task = asyncio.create_task(
+                        asyncio.to_thread(self.tts.synthesize, chunks[idx + 1]),
+                        name=f"tts-prefetch-{idx + 1}",
+                    )
+
+                frames = extract_lipsync_frames(
+                    speech.wav_bytes,
+                    fps=self.settings.lipsync_fps,
+                )
+                total_dur += speech.duration_seconds
+                total_frames += len(frames)
+                last_voice = speech.voice
+                last_sr = speech.sample_rate
+                audio_b64 = base64.b64encode(speech.wav_bytes).decode("ascii")
+                is_final = idx == total_chunks - 1
+
+                await self._push_admin({
+                    "type": "admin_pipeline",
+                    "stage": "tts",
+                    "status": (
+                        f"Done ({time.time() - t_start:.2f}s · {last_voice})"
+                        if is_final
+                        else f"Streaming {idx + 1}/{total_chunks} ({last_voice})…"
+                    ),
+                    "detail": f"{total_dur:.2f}s audio · {total_frames} frames @ {self.settings.lipsync_fps}fps",
+                })
+
+                if idx == 0:
+                    payload: dict[str, Any] = {
+                        "type": "speak",
+                        "ui_status": ui_status,
+                        "post_ui_status": post_ui_status,
+                        "eye_expression": eye_expression,
+                        "spoken_text": spoken_text,
+                        "audio_wav_b64": audio_b64,
+                        "duration_seconds": speech.duration_seconds,
+                        "chunk_index": idx,
+                        "chunk_count": total_chunks,
+                        "is_final_chunk": is_final,
+                        "lipsync_frames": [
+                            {"t": f.timestamp_ms, "amp": f.amplitude, "viseme": f.viseme}
+                            for f in frames
+                        ],
+                        "active_user": (
+                            self.state_machine.context.active_user.name
+                            if self.state_machine.context.active_user
+                            else None
+                        ),
+                        "session_active": self.state_machine.context.is_active,
+                        "telemetry": self.get_telemetry_snapshot(),
+                    }
+                    if ai_response is not None:
+                        payload.update(
+                            {
+                                "offer_lollipop": ai_response.offer_lollipop,
+                                "show_rating": ai_response.show_rating,
+                                "results_summary": ai_response.results_summary,
+                                "training_or_care_steps": ai_response.training_or_care_steps,
+                            }
+                        )
+                else:
+                    payload = {
+                        "type": "speak_chunk",
+                        "ui_status": ui_status,
+                        "post_ui_status": post_ui_status,
+                        "audio_wav_b64": audio_b64,
+                        "duration_seconds": speech.duration_seconds,
+                        "chunk_index": idx,
+                        "chunk_count": total_chunks,
+                        "is_final_chunk": is_final,
+                        "lipsync_frames": [
+                            {"t": f.timestamp_ms, "amp": f.amplitude, "viseme": f.viseme}
+                            for f in frames
+                        ],
+                    }
+
+                await self._push_tablet(payload)
+                self._speak_task = asyncio.create_task(
+                    self.arduino.stream_lipsync(ui_status, frames, fps=self.settings.lipsync_fps),
+                    name="arduino-lipsync",
+                )
+                try:
+                    await self._speak_task
+                except asyncio.CancelledError:
+                    await self.arduino.send_led_state(UIState.LISTENING.value, 0.0)
+                    return
+                finally:
+                    self._speak_task = None
+        finally:
+            if next_task is not None and not next_task.done():
+                next_task.cancel()
+
+        await self._emit_trace({
+            "kind": "TTS_AND_LIPSYNC",
+            "voice": last_voice,
+            "sample_rate": last_sr,
+            "duration_seconds": round(total_dur, 2),
+            "lipsync_frames_count": total_frames,
+            "chunks": total_chunks,
+            "eye_expression": eye_expression,
+            "post_ui_status": post_ui_status,
+            "spoken_text": spoken_text,
+        })
+        await self.arduino.send_led_state(post_ui_status, 0.0)
+        self.state_machine.context.ui_state = UIState(post_ui_status)
