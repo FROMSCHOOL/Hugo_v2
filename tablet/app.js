@@ -1,46 +1,138 @@
 /**
- * Main Baymax tablet UI controller: state rendering, results/training, lollipop mode, and ratings.
+ * Minimal Hugo /tablet controller:
+ * - Pure black screen with Gemini-Live bottom blue fog/water waveform
+ * - Auto-starts hands-free Live Voice + camera/mic stream on load/first tap
+ * - Conditionally reveals Diagnostic HUD (with trend), Training Steps, Lollipop,
+ *   1-10 Emoji Pain Scale + 1-5 Satisfaction, and Exit Gate only when triggered.
  */
 (function () {
   const uiStateLabel = document.getElementById("ui-state-label");
-  const activeUserLabel = document.getElementById("active-user-label");
   const spokenCaption = document.getElementById("spoken-caption");
-  const resultsSummary = document.getElementById("results-summary");
+  const liveInterim = document.getElementById("live-interim");
+  const orbTapArea = document.getElementById("orb-tap-area");
+
+  const trainingCard = document.getElementById("training-card");
   const trainingSteps = document.getElementById("training-steps");
   const lollipopCard = document.getElementById("lollipop-card");
+  const lollipopDesc = document.getElementById("lollipop-desc");
   const onboardingCard = document.getElementById("onboarding-card");
-  const onboardingForm = document.getElementById("onboarding-form");
-  const onboardingName = document.getElementById("onboarding-name");
 
-  const speechForm = document.getElementById("speech-form");
-  const speechInput = document.getElementById("speech-input");
-  const btnDistress = document.getElementById("btn-distress");
-  const btnEnableIO = document.getElementById("btn-enable-io");
-  const btnAcceptLollipop = document.getElementById("btn-accept-lollipop");
+  const hudCard = document.getElementById("hud-card");
+  const hudTitle = document.getElementById("hud-title");
+  const hudBadge = document.getElementById("hud-badge");
+  const hudTemp = document.getElementById("hud-temp");
+  const hudHum = document.getElementById("hud-hum");
+  const hudDist = document.getElementById("hud-dist");
+  const hudHr = document.getElementById("hud-hr");
+  const hudSpo2 = document.getElementById("hud-spo2");
+  const hudBodyTemp = document.getElementById("hud-body-temp");
+  const hudTrend = document.getElementById("hud-trend");
+  const hudSymptoms = document.getElementById("hud-symptoms");
 
-  const painSlider = document.getElementById("pain-slider");
-  const painVal = document.getElementById("pain-val");
+  const ratingCard = document.getElementById("rating-card");
+  const ratingSaved = document.getElementById("rating-saved");
+  const exitGateCard = document.getElementById("exit-gate-card");
+  const emojiButtons = document.querySelectorAll("#emoji-scale .emoji-btn");
   const starButtons = document.querySelectorAll("#satisfaction-stars button");
-  const btnSubmitRating = document.getElementById("btn-submit-rating");
+
+  const audioBanner = document.getElementById("audio-banner");
+  const btnBannerAudio = document.getElementById("btn-banner-audio");
+  const btnAcceptLollipop = document.getElementById("btn-accept-lollipop");
   const btnExitGate = document.getElementById("btn-exit-gate");
 
   let selectedSatisfaction = 5;
+  let userPausedLive = false;
+  let camMicStarted = false;
+  const tempHistory = [];
+
+  const STATE_DISPLAY_LABELS = {
+    IDLE: "IDLE",
+    ONBOARDING: "ONBOARDING",
+    LISTENING: "LISTENING",
+    THINKING: "THINKING",
+    SURFING: "SURFING",
+    SPEAKING: "SPEAKING",
+    LOLLIPOP_MODE: "LOLLIPOP CARE",
+    ALERT_CHECK: "CARE TRIAGE",
+    RESULTS_RATING: "CARE RATING",
+  };
 
   function setUIStatus(status) {
-    const label = String(status || "IDLE").toUpperCase();
+    const raw = String(status || "IDLE").toUpperCase();
+    const label = STATE_DISPLAY_LABELS[raw] || raw;
     if (uiStateLabel) uiStateLabel.textContent = label;
-    if (onboardingCard) onboardingCard.classList.toggle("hidden", label !== "ONBOARDING");
-    if (window.BaymaxOrb) window.BaymaxOrb.setState(label);
+    if (onboardingCard) onboardingCard.classList.toggle("hidden", raw !== "ONBOARDING");
+    if (window.HugoOrb) window.HugoOrb.setState(raw);
+  }
+
+  function setSessionActive(active) {
+    const on = Boolean(active);
+    if (!on) {
+      if (ratingCard) ratingCard.classList.add("hidden");
+      if (hudCard) hudCard.classList.add("hidden");
+      if (trainingCard) trainingCard.classList.add("hidden");
+      if (spokenCaption) spokenCaption.classList.add("hidden");
+    }
+    if (exitGateCard) exitGateCard.classList.toggle("hidden", !on);
+  }
+
+  function drawHudTrend() {
+    if (!hudTrend || tempHistory.length === 0) return;
+    const ctx = hudTrend.getContext("2d");
+    const w = hudTrend.width;
+    const h = hudTrend.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle grid
+    ctx.strokeStyle = "rgba(14, 165, 233, 0.16)";
+    ctx.lineWidth = 1;
+    for (let y = 18; y < h; y += 18) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+
+    const minV = Math.min(...tempHistory, 18) - 2;
+    const maxV = Math.max(...tempHistory, 32) + 2;
+    const span = Math.max(1, maxV - minV);
+
+    ctx.beginPath();
+    tempHistory.forEach((val, idx) => {
+      const x = tempHistory.length === 1 ? w / 2 : (idx / (tempHistory.length - 1)) * (w - 16) + 8;
+      const y = h - 8 - ((val - minV) / span) * (h - 16);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "#0284c7";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+
+  function updateTelemetry(t) {
+    if (!t) return;
+    if (hudTemp) hudTemp.textContent = t.temp_c != null ? `${Number(t.temp_c).toFixed(1)} °C` : "-- °C";
+    if (hudHum) hudHum.textContent = t.humidity_pct != null ? `${Math.round(t.humidity_pct)} %` : "-- %";
+    if (hudDist) hudDist.textContent = t.distance_cm != null ? `${Math.round(t.distance_cm)} cm` : "-- cm";
+    if (hudHr) hudHr.textContent = t.heart_rate_bpm != null ? `${Math.round(t.heart_rate_bpm)} bpm` : "-- bpm";
+    if (hudSpo2) {
+      if (t.spo2_pct != null) hudSpo2.textContent = `${Math.round(t.spo2_pct)}%`;
+      else if (t.distance_cm != null) hudSpo2.textContent = `${Math.round(t.distance_cm)} cm`;
+      else hudSpo2.textContent = "--";
+    }
+    if (hudBodyTemp) hudBodyTemp.textContent = t.body_temp_c != null ? `${Number(t.body_temp_c).toFixed(1)} °C` : "-- °C";
+    if (t.temp_c != null) {
+      tempHistory.push(Number(t.temp_c));
+      if (tempHistory.length > 24) tempHistory.shift();
+      drawHudTrend();
+    }
   }
 
   function renderTrainingSteps(steps) {
-    if (!trainingSteps) return;
+    if (!trainingSteps || !trainingCard) return;
     trainingSteps.innerHTML = "";
     if (!Array.isArray(steps) || steps.length === 0) {
-      const li = document.createElement("li");
-      li.className = "muted";
-      li.textContent = "Guidance steps will appear here during your check-in.";
-      trainingSteps.appendChild(li);
+      trainingCard.classList.add("hidden");
       return;
     }
     steps.forEach((step) => {
@@ -48,19 +140,51 @@
       li.textContent = step;
       trainingSteps.appendChild(li);
     });
+    trainingCard.classList.remove("hidden");
+  }
+
+  function submitUserSpeech(text) {
+    const cleaned = String(text || "").trim();
+    if (!cleaned) return;
+    window.HugoMedia.sendJson({ type: "user_speech", text: cleaned });
   }
 
   function handleServerMessage(msg) {
-    if (msg.active_user !== undefined && activeUserLabel) {
-      activeUserLabel.textContent = msg.active_user
-        ? `Caring for: ${msg.active_user}`
-        : "Guest / Standby";
+    if (msg.session_active !== undefined) {
+      setSessionActive(msg.session_active);
+    }
+    if (msg.telemetry) {
+      updateTelemetry(msg.telemetry);
+    }
+    if (msg.type === "telemetry") {
+      return;
+    }
+
+    if (msg.type === "stt_transcript") {
+      if (liveInterim) {
+        const txt = String(msg.text || "").trim();
+        liveInterim.textContent = txt ? `You: "${txt}"` : "";
+        liveInterim.classList.toggle("hidden", !txt);
+      }
+      return;
     }
 
     if (msg.type === "ui_state") {
       setUIStatus(msg.ui_status);
       if (msg.prompt && spokenCaption) {
         spokenCaption.textContent = msg.prompt;
+        spokenCaption.classList.remove("hidden");
+      }
+      if (msg.offer_lollipop !== undefined && lollipopCard) {
+        lollipopCard.classList.toggle("hidden", !msg.offer_lollipop);
+      }
+      if (hudCard) {
+        const st = String(msg.ui_status || "").toUpperCase();
+        const showHud = st === "ALERT_CHECK" || st === "SURFING";
+        hudCard.classList.toggle("hidden", !showHud);
+        hudCard.classList.toggle("thermal", st === "ALERT_CHECK");
+        if (hudTitle) hudTitle.textContent = st === "SURFING" ? "THERMAL & SEARCH MAP HUD" : "DIAGNOSTIC SCANNER HUD";
+        if (hudBadge) hudBadge.textContent = st === "ALERT_CHECK" ? "ANOMALY" : st;
       }
       return;
     }
@@ -69,106 +193,181 @@
       setUIStatus(msg.ui_status || "SPEAKING");
       if (spokenCaption && msg.spoken_text) {
         spokenCaption.textContent = msg.spoken_text;
+        spokenCaption.classList.remove("hidden");
       }
-      if (resultsSummary && msg.results_summary) {
-        resultsSummary.textContent = msg.results_summary;
-        resultsSummary.classList.remove("muted");
+      if (hudCard) {
+        const hasSummary = Boolean(msg.results_summary && msg.results_summary.length > 0);
+        const showHud = hasSummary || msg.ui_status === "ALERT_CHECK" || msg.ui_status === "SURFING";
+        hudCard.classList.toggle("hidden", !showHud);
+        hudCard.classList.toggle("thermal", msg.ui_status === "ALERT_CHECK");
+        if (hudSymptoms && msg.results_summary) {
+          hudSymptoms.textContent = msg.results_summary;
+        }
+        drawHudTrend();
       }
       if (msg.training_or_care_steps) {
         renderTrainingSteps(msg.training_or_care_steps);
       }
       if (lollipopCard) {
         lollipopCard.classList.toggle("hidden", !msg.offer_lollipop);
+        if (msg.offer_lollipop && lollipopDesc) {
+          lollipopDesc.textContent = "Please take a lollipop for comfort!";
+        }
+        if (btnAcceptLollipop) {
+          btnAcceptLollipop.disabled = false;
+          btnAcceptLollipop.textContent = "Accept";
+        }
+      }
+      if (ratingCard) {
+        const showScale = Boolean(msg.show_rating || msg.offer_lollipop || msg.ui_status === "ALERT_CHECK");
+        ratingCard.classList.toggle("hidden", !showScale);
+      }
+      if (msg.show_rating) {
+        setSessionActive(true);
       }
 
-      window.BaymaxMedia.playSpeechAudio(
+      window.HugoMedia.playSpeechAudio(
         msg.audio_wav_b64,
         msg.lipsync_frames,
-        () => setUIStatus(msg.post_ui_status || "LISTENING")
+        () => {
+          const next = msg.post_ui_status || (window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
+          setUIStatus(next);
+        },
+        msg.is_final_chunk !== false
+      );
+      return;
+    }
+
+    if (msg.type === "speak_chunk") {
+      window.HugoMedia.enqueueSpeechChunk(
+        msg.audio_wav_b64,
+        msg.lipsync_frames,
+        Boolean(msg.is_final_chunk),
+        () => {
+          const next = msg.post_ui_status || (window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
+          setUIStatus(next);
+        }
       );
       return;
     }
 
     if (msg.type === "session_closed") {
-      setUIStatus("IDLE");
+      setUIStatus(window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
+      setSessionActive(false);
       if (lollipopCard) lollipopCard.classList.add("hidden");
-      if (resultsSummary) {
-        resultsSummary.textContent = "Session saved. Standing by for your next check-in.";
-        resultsSummary.classList.add("muted");
+      if (hudSymptoms) hudSymptoms.textContent = "";
+      if (liveInterim) {
+        liveInterim.textContent = "";
+        liveInterim.classList.add("hidden");
       }
+      emojiButtons.forEach((b) => b.classList.remove("selected"));
       renderTrainingSteps([]);
     }
   }
 
-  // Wire UI interactions
-  if (speechForm && speechInput) {
-    speechForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const text = speechInput.value.trim();
-      if (!text) return;
-      window.BaymaxMedia.sendJson({ type: "user_speech", text });
-      speechInput.value = "";
+  function startVoiceListening() {
+    if (!window.HugoMedia.isSpeechRecognitionSupported()) return false;
+    return window.HugoMedia.startListening({
+      onInterim(text) {
+        if (liveInterim) {
+          liveInterim.textContent = text ? `"${text}"` : "";
+          liveInterim.classList.toggle("hidden", !text);
+        }
+      },
+      onFinal(text) {
+        if (liveInterim) {
+          liveInterim.textContent = "";
+          liveInterim.classList.add("hidden");
+        }
+        submitUserSpeech(text);
+      },
+      onStatusChange(active, errorMsg) {
+        if (errorMsg && audioBanner) {
+          if (btnBannerAudio) btnBannerAudio.textContent = errorMsg;
+          audioBanner.classList.remove("hidden");
+        } else if (!errorMsg && btnBannerAudio) {
+          btnBannerAudio.textContent = "Tap anywhere to start Hugo Live";
+        }
+      },
     });
   }
 
-  if (onboardingForm && onboardingName) {
-    onboardingForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const name = onboardingName.value.trim();
-      if (!name) return;
-      window.BaymaxMedia.sendJson({ type: "user_speech", text: `My name is ${name}` });
-      onboardingName.value = "";
-    });
-  }
+  let gestureUnlockInFlight = false;
 
-  if (btnDistress) {
-    btnDistress.addEventListener("click", () => {
-      window.BaymaxMedia.sendJson({
-        type: "audio_chunk",
-        transcript: "Ow! That hurts!",
-        distress_hint: true,
+  function ensureAutoLiveStarted(fromGesture = false) {
+    if (userPausedLive) return;
+    if (fromGesture) {
+      gestureUnlockInFlight = true;
+      setTimeout(() => { gestureUnlockInFlight = false; }, 350);
+    }
+    window.HugoMedia.unlockAudio(Boolean(fromGesture));
+    if (audioBanner) audioBanner.classList.add("hidden");
+    if (!window.HugoMedia.isListening()) {
+      startVoiceListening();
+    }
+    if (!camMicStarted) {
+      camMicStarted = true;
+      window.HugoMedia.enableCameraAndMic().catch(() => {
+        camMicStarted = false;
       });
+    }
+  }
+
+  // Auto-start Live Voice + Camera/Mic on load and on first user gesture
+  ensureAutoLiveStarted(false);
+  ["pointerdown", "keydown", "touchstart"].forEach((evtName) => {
+    window.addEventListener(evtName, () => ensureAutoLiveStarted(true), { once: true, passive: true });
+  });
+
+  // Tap screen to interrupt Hugo while speaking, or toggle Live Voice
+  function handleTapToggle(e) {
+    if (gestureUnlockInFlight) return;
+    if (e && (e.target.closest(".card") || e.target.closest(".tap-overlay"))) return;
+    if (window.HugoMedia.isSpeakingNow()) {
+      window.HugoMedia.stopSpeechAudio();
+      setUIStatus("LISTENING");
+      return;
+    }
+    if (window.HugoMedia.isListening()) {
+      userPausedLive = true;
+      window.HugoMedia.stopListening();
+      setUIStatus("IDLE");
+    } else {
+      userPausedLive = false;
+      ensureAutoLiveStarted(true);
+      setUIStatus("LISTENING");
+    }
+  }
+  if (orbTapArea) orbTapArea.addEventListener("click", handleTapToggle);
+
+  if (btnBannerAudio) {
+    btnBannerAudio.addEventListener("click", (e) => {
+      e.stopPropagation();
+      ensureAutoLiveStarted(true);
     });
   }
 
-  if (btnEnableIO) {
-    btnEnableIO.addEventListener("click", async () => {
-      try {
-        await window.BaymaxMedia.enableCameraAndMic();
-        btnEnableIO.textContent = "Cam & Mic Active";
-        btnEnableIO.disabled = true;
-      } catch (err) {
-        alert("Could not access camera/microphone: " + err.message);
-      }
-    });
-  }
+  window.HugoMedia.onAudioBlocked(() => {
+    if (audioBanner) audioBanner.classList.remove("hidden");
+  });
 
   if (btnAcceptLollipop) {
     btnAcceptLollipop.addEventListener("click", () => {
-      window.BaymaxMedia.sendJson({
+      btnAcceptLollipop.disabled = true;
+      btnAcceptLollipop.textContent = "Accepted 🍭";
+      if (lollipopDesc) lollipopDesc.textContent = "Enjoy your lollipop! Let Hugo know if you need anything else.";
+      window.HugoMedia.sendJson({
         type: "tablet_input",
         payload: { lollipop_accepted: true, text: "Thank you for the lollipop." },
       });
     });
   }
 
-  if (painSlider && painVal) {
-    painSlider.addEventListener("input", () => {
-      painVal.textContent = painSlider.value;
-    });
-  }
-
-  starButtons.forEach((btn) => {
+  emojiButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      selectedSatisfaction = Number(btn.dataset.score || 5);
-      starButtons.forEach((b) => b.classList.toggle("active", b === btn));
-    });
-  });
-
-  if (btnSubmitRating) {
-    btnSubmitRating.addEventListener("click", () => {
-      const pain = painSlider ? Number(painSlider.value) : 3;
-      window.BaymaxMedia.sendJson({
+      const pain = Number(btn.dataset.pain || 3);
+      emojiButtons.forEach((b) => b.classList.toggle("selected", b === btn));
+      window.HugoMedia.sendJson({
         type: "tablet_input",
         payload: {
           pain_rating: pain,
@@ -176,12 +375,34 @@
           text: `My pain rating is ${pain} out of 10.`,
         },
       });
+      if (ratingSaved) {
+        ratingSaved.classList.remove("hidden");
+        setTimeout(() => ratingSaved.classList.add("hidden"), 2500);
+      }
     });
-  }
+  });
+
+  starButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedSatisfaction = Number(btn.dataset.score || 5);
+      starButtons.forEach((b) => b.classList.toggle("active", b === btn));
+      window.HugoMedia.sendJson({
+        type: "tablet_input",
+        payload: {
+          satisfaction_rating: selectedSatisfaction,
+          text: `My care satisfaction rating is ${selectedSatisfaction} out of 5.`,
+        },
+      });
+      if (ratingSaved) {
+        ratingSaved.classList.remove("hidden");
+        setTimeout(() => ratingSaved.classList.add("hidden"), 2500);
+      }
+    });
+  });
 
   if (btnExitGate) {
     btnExitGate.addEventListener("click", () => {
-      window.BaymaxMedia.sendJson({
+      window.HugoMedia.sendJson({
         type: "tablet_input",
         payload: {
           confirm_exit_gate: true,
@@ -191,6 +412,6 @@
     });
   }
 
-  window.BaymaxMedia.onMessage(handleServerMessage);
-  window.BaymaxMedia.connect();
+  window.HugoMedia.onMessage(handleServerMessage);
+  window.HugoMedia.connect();
 })();
