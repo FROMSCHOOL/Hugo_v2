@@ -227,9 +227,6 @@ class ChatterboxTurboEngine:
             return self._synthesize_mock(tagged)
 
         try:
-            if self._model is None and self._model_lock.locked():
-                logger.info("Chatterbox-Turbo still preloading; returning fast audio until ready.")
-                return self._synthesize_mock(tagged)
             model = self._ensure_model()
             import soundfile as sf  # type: ignore
 

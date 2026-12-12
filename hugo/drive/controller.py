@@ -37,11 +37,15 @@ class VisionTrackResult:
 _FACE_CASCADE: cv2.CascadeClassifier | None = None
 
 
-def _get_face_cascade() -> cv2.CascadeClassifier | None:
+def _get_face_cascade() -> Any | None:
     global _FACE_CASCADE
     if _FACE_CASCADE is None:
-        xml = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        cascade = cv2.CascadeClassifier(xml)
+        cls = getattr(cv2, "CascadeClassifier", None)
+        data_mod = getattr(cv2, "data", None)
+        if cls is None or data_mod is None:
+            return None
+        xml = data_mod.haarcascades + "haarcascade_frontalface_default.xml"
+        cascade = cls(xml)
         if not cascade.empty():
             _FACE_CASCADE = cascade
     return _FACE_CASCADE

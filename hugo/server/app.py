@@ -270,6 +270,13 @@ def create_tablet_app(
             return FileResponse(str(blank_file))
         return JSONResponse({"status": "Hugo tablet blank node"})
 
+    @app.get("/tablet")
+    async def serve_tablet_display():
+        index_file = TABLET_DIR / "index.html"
+        if index_file.exists():
+            return FileResponse(str(index_file))
+        return JSONResponse({"status": "Hugo tablet UI not found"}, status_code=404)
+
     _register_core_apis(app, orchestrator, tablet_manager, cfg)
     _register_tablet_ws(app, orchestrator, tablet_manager, cfg)
     return app
