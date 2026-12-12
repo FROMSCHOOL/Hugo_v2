@@ -60,7 +60,7 @@
 
   function stripTtsTags(txt) {
     return String(txt || "")
-      .replace(/\[(?:chuckle|sigh|laugh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, "")
+      .replace(/\[[A-Za-z0-9_ ]+\]/g, "")
       .replace(/\s+/g, " ")
       .trim();
   }

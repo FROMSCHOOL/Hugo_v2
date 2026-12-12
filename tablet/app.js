@@ -63,6 +63,9 @@
     if (uiStateLabel) uiStateLabel.textContent = label;
     if (onboardingCard) onboardingCard.classList.toggle("hidden", raw !== "ONBOARDING");
     if (window.HugoOrb) window.HugoOrb.setState(raw);
+    if (hudBadge && (raw === "LISTENING" || raw === "IDLE") && hudBadge.textContent === "ACTIVE") {
+      hudBadge.textContent = "READY";
+    }
   }
 
   function setSessionActive(active) {
@@ -78,7 +81,7 @@
 
   function stripTtsTags(txt) {
     return String(txt || "")
-      .replace(/\[(?:chuckle|sigh|laugh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, "")
+      .replace(/\[[A-Za-z0-9_ ]+\]/g, "")
       .replace(/\s+/g, " ")
       .trim();
   }
