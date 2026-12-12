@@ -8,11 +8,25 @@ from fastapi.testclient import TestClient
 
 from hugo.companion import detect_caregiver_call, parse_reminder_request
 from hugo.config import HugoSettings
+from hugo.sensors.scheduler import MonitoringSchedule, SensorReading, compare_to_baseline
 from hugo.server.app import ConnectionManager, create_admin_app, create_tablet_app
 from hugo.server.orchestrator import HugoOrchestrator
 
 
 class TestProductReadiness(unittest.TestCase):
+    def test_medical_profile_and_ecg_emg_mq135_monitoring(self) -> None:
+        ms = MonitoringSchedule(ecg_interval_s=30, emg_interval_s=60, mq135_interval_s=45)
+        due = ms.due_checks(now=100.0)
+        self.assertEqual(due, ["ECG", "EMG", "MQ135"])
+        self.assertEqual(ms.due_checks(now=110.0), [])
+        self.assertEqual(ms.due_checks(now=131.0), ["ECG"])
+
+        bad = compare_to_baseline(SensorReading(ecg_raw=1800, ecg_leads_off=True, emg_raw=2900, mq135_raw=2500))
+        self.assertTrue(bad.has_anomaly)
+        self.assertIn("emg_raw", bad.summary)
+        self.assertIn("mq135_raw", bad.summary)
+        self.assertIn("ECG leads", bad.summary)
+
     def test_caregiver_call_and_reminder_parsers(self) -> None:
         self.assertTrue(detect_caregiver_call("Hugo please call my caregiver now"))
         self.assertTrue(detect_caregiver_call("call mom"))
@@ -58,6 +72,9 @@ class TestProductReadiness(unittest.TestCase):
                 self.assertEqual(cg.status_code, 200)
                 self.assertTrue(cg.json()["ok"])
                 self.assertEqual(tc.get("/api/reminders").status_code, 200)
+                sched = tc.post("/api/monitoring/schedule", json={"ecg_interval_s": 30, "mq135_interval_s": 45})
+                self.assertEqual(sched.status_code, 200)
+                self.assertEqual(sched.json()["schedule"]["ecg_interval_s"], 30.0)
 
                 # Admin routes reject missing/wrong token when admin_token is set
                 self.assertEqual(ac.get("/api/admin/overview").status_code, 401)

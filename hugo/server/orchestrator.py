@@ -26,7 +26,7 @@ from hugo.events.bus import AsyncEventBus
 from hugo.events.models import HugoEvent, EventType
 from hugo.identity.recognizer import IdentityService
 from hugo.identity.vision import extract_face_embedding_from_b64
-from hugo.sensors.scheduler import ScheduledSensorLoop, SensorReading
+from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading
 from hugo.serial_bridge.bridge import ArduinoSerialBridge
 from hugo.server.log_buffer import get_live_log_buffer
 from hugo.state.machine import CareStateMachine, RoutingDecision, UIState
@@ -106,6 +106,7 @@ class HugoOrchestrator:
         self.started_at = time.time()
         self._latest_face_embedding: list[float] | None = None
         self.drive = DriveController()
+        self.monitoring_schedule = MonitoringSchedule()
         self.caregiver = CaregiverNotifier(
             webhook_url=self.settings.caregiver_webhook_url,
             caregiver_name=self.settings.caregiver_name,
@@ -200,6 +201,7 @@ class HugoOrchestrator:
         reading["serial_status"] = self.arduino.serial_status
         reading["arm_pose"] = self.arduino.latest_pose
         reading["drive"] = self.drive.snapshot()
+        reading["monitoring_schedule"] = self.monitoring_schedule.to_dict()
         return reading
 
     def get_admin_snapshot(self) -> dict[str, Any]:
@@ -327,8 +329,20 @@ class HugoOrchestrator:
                     return
         elif event.event_type == EventType.SCHEDULED_TICK:
             readings = event.payload.get("readings", {})
-            if isinstance(readings, dict) and ("left_cm" in readings or "right_cm" in readings):
-                self.drive.update_ultrasonic(readings.get("left_cm"), readings.get("right_cm"))
+            if isinstance(readings, dict):
+                if "left_cm" in readings or "right_cm" in readings:
+                    self.drive.update_ultrasonic(readings.get("left_cm"), readings.get("right_cm"))
+                latest = self.sensor_loop.latest_reading
+                for field_name in ("ecg_raw", "ecg_leads_off", "emg_raw", "mq135_raw", "temp_c", "humidity_pct", "heart_rate_bpm"):
+                    if field_name in readings and readings[field_name] is not None:
+                        setattr(latest, field_name, readings[field_name])
+                due = self.monitoring_schedule.due_checks()
+                if due:
+                    await self._push_admin({
+                        "type": "admin_event",
+                        "event": "MONITORING_TICK",
+                        "payload": {"due_sensors": due, "readings": latest.to_dict()},
+                    })
 
         await self._push_admin({
             "type": "admin_event",
@@ -522,6 +536,11 @@ class HugoOrchestrator:
         ctx.show_rating = ctx.show_rating or ai_resp.show_rating
         ctx.history_turns.append({"role": "user", "content": decision.prompt_text})
         ctx.history_turns.append({"role": "assistant", "content": ai_resp.spoken_text})
+
+        if user is not None and ai_resp.medical_profile_update:
+            user.medical_profile = self.store.update_user_medical_profile(
+                user.person_id, ai_resp.medical_profile_update
+            )
 
         if ctx.pain_rating is not None or ai_resp.training_or_care_steps or ai_resp.results_summary:
             self.store.save_care_dataset_entry(

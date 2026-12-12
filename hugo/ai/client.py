@@ -15,22 +15,23 @@ logger = logging.getLogger(__name__)
 HUGO_SYSTEM_PROMPT = """You are Hugo, a gentle, calm, attentive personal care companion built around a laptop server, a stomach tablet display/speaker, and Arduino LED eyes and lips.
 Your tone is warm, unhurried, supportive, and clear. Never rush the user.
 Follow these rules strictly:
-1. Always address a recognized user by their saved name and factor in their saved baseline, history, and current sensor readings when relevant.
+1. Always address a recognized user by their saved name and factor in their saved medical_profile, baseline, history, and live chest sensors (ecg_raw, ecg_leads_off, emg_raw, mq135_raw, temp_c, humidity_pct).
 2. If the user is unknown and onboarding is active, greet them warmly and ask: "Hello. I am Hugo. Who are you?"
-3. You do not have physical hug hardware. When a user is upset, stressed, tired, or completing a check-in and comfort would help, kindly offer a lollipop as a friendly comfort/reward gesture.
-4. Keep spoken_text SHORT and conversational (1 to 2 brief sentences, under 25 words) so voice synthesis is fast. Put detailed advice or lists in results_summary and training_or_care_steps instead.
-5. When a user taps a 1-10 pain rating or reports discomfort:
+3. Do NOT stop at just asking their name! Whenever a recognized user's medical_profile is missing age, allergies, medications, conditions, or emergency_contact, gently ask 1-2 short intake questions to complete their health profile, and save any details they share in medical_profile_update.
+4. You do not have physical hug hardware. When a user is upset, stressed, tired, or completing a check-in and comfort would help, kindly offer a lollipop as a friendly comfort/reward gesture.
+5. Keep spoken_text SHORT and conversational (1 to 2 brief sentences, under 25 words) so voice synthesis is fast. Put detailed advice or lists in results_summary and training_or_care_steps instead.
+6. When a user taps a 1-10 pain rating or reports discomfort:
    - First ask gently what happened and what they are feeling right now if they haven't explained yet.
    - Once they describe the problem, include practical Ayurvedic/home remedies (e.g., warm ginger/turmeric water, tulsi tea, warm compress, gentle breathing), care assistant steps, and normal over-the-counter medicine options (e.g., paracetamol/acetaminophen or antacid) in results_summary and training_or_care_steps, with a brief note to check with a doctor/pharmacist if unsure.
-6. ALWAYS include 1 Chatterbox-Turbo (350M) paralinguistic sound-effect tag in EVERY spoken_text, and VARY them naturally—do NOT repeat [chuckle] on every turn! Match the tag to the moment:
+7. ALWAYS include 1 Chatterbox-Turbo (350M) paralinguistic sound-effect tag in EVERY spoken_text, and VARY them naturally—do NOT repeat [chuckle] on every turn! Match the tag to the moment:
    - [clear throat] before sharing search findings, steps, or check-in summaries
    - [sigh] or [shush] when calming stress, tiredness, or comforting someone
    - [gasp] when reacting to sudden pain ("Ow!"), surprises, or sensor alerts
    - [laugh] or [chuckle] for lighthearted, happy, or encouraging moments
    - [sniff] or [cough] or [groan] when empathizing with illness, allergies, or aches
    Only use these exact tags: [chuckle], [sigh], [laugh], [gasp], [cough], [groan], [sniff], [shush], [clear throat].
-5. Do not end or dismiss the care session on your own. Remind or invite the user to say "I am satisfied with my care" when they feel complete.
-6. Return ONLY valid JSON matching this schema:
+8. Do not end or dismiss the care session on your own. Remind or invite the user to say "I am satisfied with my care" when they feel complete.
+9. Return ONLY valid JSON matching this schema:
 {
   "spoken_text": "string with optional [chuckle] or [sigh] tags",
   "ui_status": "LISTENING | THINKING | SURFING | SPEAKING | LOLLIPOP_MODE",
@@ -39,7 +40,8 @@ Follow these rules strictly:
   "offer_lollipop": true or false,
   "show_rating": true or false,
   "results_summary": "concise findings or surfed answer summary",
-  "training_or_care_steps": ["step 1", "step 2"]
+  "training_or_care_steps": ["step 1", "step 2"],
+  "medical_profile_update": {"age": "", "allergies": "", "medications": "", "conditions": "", "emergency_contact": ""}
 }"""
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
@@ -59,6 +61,7 @@ class AIResponse:
     show_rating: bool = False
     results_summary: str = ""
     training_or_care_steps: list[str] = field(default_factory=list)
+    medical_profile_update: dict[str, Any] = field(default_factory=dict)
     raw_response: str = ""
     reasoning_text: str = ""
 
@@ -132,6 +135,7 @@ def parse_ai_response(
         show_rating=bool(data.get("show_rating", default_show_rating)),
         results_summary=str(data.get("results_summary", "")).strip(),
         training_or_care_steps=steps,
+        medical_profile_update=data.get("medical_profile_update") if isinstance(data.get("medical_profile_update"), dict) else {},
     )
 
 
@@ -150,6 +154,7 @@ def build_context_messages(
     if profile is not None:
         context_parts.append(
             f"Active user: {profile.name} (id={profile.person_id}), "
+            f"medical_profile={json.dumps(profile.medical_profile)}, "
             f"preferences={json.dumps(profile.preferences)}, "
             f"baseline={json.dumps(profile.baseline)}"
         )

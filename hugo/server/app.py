@@ -282,6 +282,27 @@ def _register_core_apis(
             ]
         }
 
+    @application.get("/api/monitoring/schedule")
+    async def get_monitoring_schedule():
+        return {
+            "schedule": orchestrator.monitoring_schedule.to_dict(),
+            "latest_reading": orchestrator.sensor_loop.latest_reading.to_dict(),
+        }
+
+    @application.post("/api/monitoring/schedule")
+    async def update_monitoring_schedule(body: dict[str, Any]):
+        ms = orchestrator.monitoring_schedule
+        try:
+            for key in ("ecg_enabled", "emg_enabled", "mq135_enabled"):
+                if key in body:
+                    setattr(ms, key, bool(body[key]))
+            for key in ("ecg_interval_s", "emg_interval_s", "mq135_interval_s"):
+                if key in body:
+                    setattr(ms, key, max(5.0, float(body[key])))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, "schedule": ms.to_dict()}
+
     @application.get("/api/metrics")
     async def api_metrics():
         ctx = orchestrator.state_machine.context

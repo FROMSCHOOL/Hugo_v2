@@ -17,12 +17,16 @@ logger = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class SensorReading:
-    """Latest telemetry snapshot from Arduino sensors (HC-SR04/IR, DHT11/22, optional pulse)."""
+    """Latest telemetry snapshot from Arduino/ESP32 sensors (HC-SR04, DHT, ECG, EMG, MQ-135)."""
 
     distance_cm: float | None = None
     temp_c: float | None = None
     humidity_pct: float | None = None
     heart_rate_bpm: float | None = None
+    ecg_raw: float | None = None
+    ecg_leads_off: bool | None = None
+    emg_raw: float | None = None
+    mq135_raw: float | None = None
     timestamp: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -36,7 +40,54 @@ class SensorReading:
             data["humidity_pct"] = self.humidity_pct
         if self.heart_rate_bpm is not None:
             data["heart_rate_bpm"] = self.heart_rate_bpm
+        if self.ecg_raw is not None:
+            data["ecg_raw"] = self.ecg_raw
+        if self.ecg_leads_off is not None:
+            data["ecg_leads_off"] = self.ecg_leads_off
+        if self.emg_raw is not None:
+            data["emg_raw"] = self.emg_raw
+        if self.mq135_raw is not None:
+            data["mq135_raw"] = self.mq135_raw
         return data
+
+
+@dataclass(slots=True)
+class MonitoringSchedule:
+    """Per-sensor scheduled monitoring intervals for ECG, EMG, and MQ-135."""
+
+    ecg_enabled: bool = True
+    ecg_interval_s: float = 60.0
+    emg_enabled: bool = True
+    emg_interval_s: float = 90.0
+    mq135_enabled: bool = True
+    mq135_interval_s: float = 60.0
+    last_ecg_ts: float = 0.0
+    last_emg_ts: float = 0.0
+    last_mq135_ts: float = 0.0
+
+    def due_checks(self, now: float | None = None) -> list[str]:
+        t = now if now is not None else time.time()
+        due: list[str] = []
+        if self.ecg_enabled and (t - self.last_ecg_ts) >= self.ecg_interval_s:
+            self.last_ecg_ts = t
+            due.append("ECG")
+        if self.emg_enabled and (t - self.last_emg_ts) >= self.emg_interval_s:
+            self.last_emg_ts = t
+            due.append("EMG")
+        if self.mq135_enabled and (t - self.last_mq135_ts) >= self.mq135_interval_s:
+            self.last_mq135_ts = t
+            due.append("MQ135")
+        return due
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ecg_enabled": self.ecg_enabled,
+            "ecg_interval_s": self.ecg_interval_s,
+            "emg_enabled": self.emg_enabled,
+            "emg_interval_s": self.emg_interval_s,
+            "mq135_enabled": self.mq135_enabled,
+            "mq135_interval_s": self.mq135_interval_s,
+        }
 
 
 @dataclass(slots=True)
@@ -57,7 +108,7 @@ def compare_to_baseline(
     values = reading.to_dict() if isinstance(reading, SensorReading) else dict(reading)
     anomalies: list[str] = []
 
-    for metric in ("temp_c", "humidity_pct", "heart_rate_bpm"):
+    for metric in ("temp_c", "humidity_pct", "heart_rate_bpm", "ecg_raw", "emg_raw", "mq135_raw"):
         val = values.get(metric)
         bounds = limits.get(metric)
         if val is None or bounds is None:
@@ -68,6 +119,9 @@ def compare_to_baseline(
             anomalies.append(f"{metric} is below baseline ({val:.1f} < {low:.1f})")
         elif high is not None and val > high:
             anomalies.append(f"{metric} is above baseline ({val:.1f} > {high:.1f})")
+
+    if values.get("ecg_leads_off") is True:
+        anomalies.append("ECG leads are disconnected (check chest electrodes)")
 
     if not anomalies:
         return AnomalyReport(has_anomaly=False)

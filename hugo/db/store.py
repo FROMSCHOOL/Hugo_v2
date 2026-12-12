@@ -15,6 +15,9 @@ DEFAULT_BASELINE: dict[str, dict[str, float]] = {
     "temp_c": {"min": 18.0, "max": 28.0},
     "humidity_pct": {"min": 25.0, "max": 70.0},
     "heart_rate_bpm": {"min": 50.0, "max": 110.0},
+    "ecg_raw": {"min": 200.0, "max": 3600.0},
+    "emg_raw": {"min": 0.0, "max": 2600.0},
+    "mq135_raw": {"min": 0.0, "max": 2200.0},
 }
 
 
@@ -30,6 +33,7 @@ class UserProfile:
     preferences: dict[str, Any] = field(
         default_factory=lambda: {"lollipop_flavor": "cherry", "comfort_mode": "lollipop"}
     )
+    medical_profile: dict[str, Any] = field(default_factory=dict)
     face_embedding: list[float] | None = None
     voice_signature: list[float] | None = None
     created_at: float = field(default_factory=time.time)
@@ -74,6 +78,7 @@ class ProfileStore:
                     preferences_json TEXT NOT NULL,
                     face_embedding_json TEXT,
                     voice_signature_json TEXT,
+                    medical_profile_json TEXT NOT NULL DEFAULT '{}',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -113,6 +118,11 @@ class ProfileStore:
                 );
                 """
             )
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "medical_profile_json" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE users ADD COLUMN medical_profile_json TEXT NOT NULL DEFAULT '{}'"
+                )
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
@@ -167,6 +177,7 @@ class ProfileStore:
             name=row["name"],
             baseline=json.loads(row["baseline_json"]),
             preferences=json.loads(row["preferences_json"]),
+            medical_profile=json.loads(row["medical_profile_json"]) if "medical_profile_json" in row.keys() and row["medical_profile_json"] else {},
             face_embedding=(
                 json.loads(row["face_embedding_json"])
                 if row["face_embedding_json"] is not None
@@ -209,6 +220,22 @@ class ProfileStore:
                 "UPDATE users SET baseline_json = ?, updated_at = ? WHERE person_id = ?",
                 (json.dumps(baseline), time.time(), person_id),
             )
+
+    def update_user_medical_profile(
+        self, person_id: str, updates: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Merge medical intake fields (age, allergies, medications, conditions) into SQLite."""
+        user = self.get_user(person_id)
+        merged = dict(user.medical_profile) if user else {}
+        for k, v in updates.items():
+            if v is not None and v != "" and v != []:
+                merged[k] = v
+        with self._conn:
+            self._conn.execute(
+                "UPDATE users SET medical_profile_json = ?, updated_at = ? WHERE person_id = ?",
+                (json.dumps(merged), time.time(), person_id),
+            )
+        return merged
 
     def log_sensor_reading(
         self,
