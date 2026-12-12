@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -194,6 +194,10 @@ def _register_core_apis(
             "tablet_clients": tablet_manager.count,
         }
 
+    @application.get("/favicon.ico", include_in_schema=False)
+    async def core_favicon():
+        return Response(status_code=204)
+
     @application.get("/api/users")
     async def list_users():
         users = orchestrator.store.list_users()
@@ -317,6 +321,10 @@ def _register_admin_routes(
         tok = request.headers.get("X-Admin-Token") or request.query_params.get("token") or ""
         if tok != cfg.admin_token:
             raise HTTPException(status_code=401, detail="Invalid or missing admin token")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def admin_favicon():
+        return Response(status_code=204)
 
     @app.get("/api/admin/overview", dependencies=[Depends(_require_admin_auth)])
     async def admin_overview():

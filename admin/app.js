@@ -53,6 +53,25 @@
     terminalLogs.scrollTop = terminalLogs.scrollHeight;
   }
 
+  const openTabletLink = document.getElementById("open-tablet-link");
+  if (openTabletLink) {
+    openTabletLink.href = `${window.location.protocol}//${window.location.hostname}:8000/tablet`;
+  }
+
+  function stripTtsTags(txt) {
+    return String(txt || "")
+      .replace(/\[(?:chuckle|sigh|laugh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function formatLogTs(entry) {
+    const raw = entry?.ts ?? entry?.timestamp;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return new Date().toLocaleTimeString();
+    return new Date(num > 1e12 ? num : num * 1000).toLocaleTimeString();
+  }
+
   function appendMsgCard(role, text, traceObj, audioB64) {
     if (!feed) return;
     const card = document.createElement("div");
@@ -138,7 +157,7 @@
     meta.appendChild(actions);
 
     const body = document.createElement("div");
-    body.textContent = text;
+    body.textContent = role === "user" ? text : stripTtsTags(text);
 
     card.appendChild(meta);
     card.appendChild(body);
@@ -206,7 +225,7 @@
     }
     if (terminalLogs && Array.isArray(s.logs) && !terminalLogs.textContent) {
       terminalLogs.textContent = s.logs
-        .map((l) => `[${new Date(l.ts * 1000).toLocaleTimeString()}] ${l.level} ${l.logger}: ${l.message}`)
+        .map((l) => `[${formatLogTs(l)}] ${l.level} ${l.logger}: ${l.message}`)
         .join("\n");
       terminalLogs.scrollTop = terminalLogs.scrollHeight;
     }
@@ -238,7 +257,7 @@
         applySnapshot(msg.data);
       } else if (msg.type === "log_line") {
         const l = msg.entry;
-        appendLogLine(`[${new Date(l.ts * 1000).toLocaleTimeString()}] ${l.level} ${l.logger}: ${l.message}`);
+        appendLogLine(`[${formatLogTs(l)}] ${l.level} ${l.logger}: ${l.message}`);
       } else if (msg.type === "admin_event") {
         appendLogLine(`[BUS] ${msg.event} prio=${msg.priority ?? "-"} ${JSON.stringify(msg.payload || {})}`);
         refreshOverview();

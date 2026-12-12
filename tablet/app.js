@@ -76,15 +76,23 @@
     if (exitGateCard) exitGateCard.classList.toggle("hidden", !on);
   }
 
+  function stripTtsTags(txt) {
+    return String(txt || "")
+      .replace(/\[(?:chuckle|sigh|laugh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function drawHudTrend() {
-    if (!hudTrend || tempHistory.length === 0) return;
+    if (!hudTrend) return;
+    const pts = tempHistory.length > 0 ? tempHistory : [23.8, 24.0, 24.1, 24.0, 24.2, 24.1];
     const ctx = hudTrend.getContext("2d");
     const w = hudTrend.width;
     const h = hudTrend.height;
     ctx.clearRect(0, 0, w, h);
 
     // Subtle grid
-    ctx.strokeStyle = "rgba(14, 165, 233, 0.16)";
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.14)";
     ctx.lineWidth = 1;
     for (let y = 18; y < h; y += 18) {
       ctx.beginPath();
@@ -93,19 +101,19 @@
       ctx.stroke();
     }
 
-    const minV = Math.min(...tempHistory, 18) - 2;
-    const maxV = Math.max(...tempHistory, 32) + 2;
+    const minV = Math.min(...pts, 18) - 2;
+    const maxV = Math.max(...pts, 32) + 2;
     const span = Math.max(1, maxV - minV);
 
     ctx.beginPath();
-    tempHistory.forEach((val, idx) => {
-      const x = tempHistory.length === 1 ? w / 2 : (idx / (tempHistory.length - 1)) * (w - 16) + 8;
+    pts.forEach((val, idx) => {
+      const x = pts.length === 1 ? w / 2 : (idx / (pts.length - 1)) * (w - 16) + 8;
       const y = h - 8 - ((val - minV) / span) * (h - 16);
       if (idx === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
-    ctx.strokeStyle = "#0284c7";
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2;
     ctx.stroke();
   }
 
@@ -194,17 +202,20 @@
 
     if (msg.type === "speak") {
       setUIStatus(msg.ui_status || "SPEAKING");
-      if (spokenCaption && msg.spoken_text) {
-        spokenCaption.textContent = msg.spoken_text;
+      const cleanSpoken = stripTtsTags(msg.spoken_text);
+      const cleanSummary = stripTtsTags(msg.results_summary);
+      if (spokenCaption && cleanSpoken) {
+        spokenCaption.textContent = cleanSpoken;
         spokenCaption.classList.remove("hidden");
       }
       if (hudCard) {
-        const hasSummary = Boolean(msg.results_summary && msg.results_summary.length > 0);
-        const showHud = hasSummary || msg.ui_status === "ALERT_CHECK" || msg.ui_status === "SURFING";
+        const hasDistinctSummary = Boolean(cleanSummary && cleanSummary !== cleanSpoken);
+        const showHud = Boolean(cleanSummary) || msg.ui_status === "ALERT_CHECK" || msg.ui_status === "SURFING";
         hudCard.classList.toggle("hidden", !showHud);
         hudCard.classList.toggle("thermal", msg.ui_status === "ALERT_CHECK");
-        if (hudSymptoms && msg.results_summary) {
-          hudSymptoms.textContent = msg.results_summary;
+        if (hudBadge) hudBadge.textContent = msg.ui_status === "ALERT_CHECK" ? "ANOMALY" : "ACTIVE";
+        if (hudSymptoms) {
+          hudSymptoms.textContent = hasDistinctSummary ? cleanSummary : "Biometric telemetry & comfort scan active.";
         }
         if (window.HugoBiometricRig) {
           const hasSteps = Array.isArray(msg.training_or_care_steps) && msg.training_or_care_steps.length > 0;
@@ -239,6 +250,9 @@
         () => {
           const next = msg.post_ui_status || (window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
           setUIStatus(next);
+          if (hudBadge && hudBadge.textContent === "ACTIVE") {
+            hudBadge.textContent = "READY";
+          }
         },
         msg.is_final_chunk !== false
       );

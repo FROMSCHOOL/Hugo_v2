@@ -213,20 +213,21 @@ html, body {
 .stars { display: flex; gap: 6px; }
 .stars button {
   padding: 5px 12px;
-  border-radius: 8px;
+  border-radius: 4px;
   border: 1px solid var(--border);
-  background: #f8fafc;
+  background: transparent;
   color: var(--text);
   font-size: 0.82rem;
 }
 .stars button.active {
   background: var(--sky-dark);
-  color: #ffffff;
+  color: #020617;
+  font-weight: 700;
   border-color: var(--sky-dark);
 }
 
 .save-feedback { font-size: 0.78rem; font-weight: 700; color: var(--success); }
-.exit-wrap { display: flex; justify-content: center; }
+.exit-wrap { flex-basis: 100%; width: 100%; display: flex; justify-content: center; margin-top: 6px; }
 
 /* Gemini-Live-Style Bottom Blue Fog & Fluid Waveform */
 .gemini-dock {
@@ -291,6 +292,6 @@ html, body {
 }
 
 button { cursor: pointer; border: none; border-radius: 999px; padding: 9px 16px; font-weight: 600; font-size: 0.86rem; }
-.btn-sky { background: var(--sky-dark); color: #ffffff; }
-.btn-exit { background: #ffffff; color: #065f46; border: 1.5px solid #6ee7b7; box-shadow: 0 4px 16px rgba(16, 185, 129, 0.2); }
+.btn-sky { background: var(--sky-dark); color: #020617; font-weight: 700; }
+.btn-exit { background: transparent; color: #34d399; border: 1px solid rgba(52, 211, 153, 0.55); border-radius: 4px; }
 .hidden, .hidden-media { display: none !important; }
