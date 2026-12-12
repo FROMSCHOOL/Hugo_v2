@@ -1,13 +1,14 @@
 :root {
   --bg: #000000;
-  --card-bg: rgba(8, 20, 38, 0.28);
-  --sky-light: rgba(56, 189, 248, 0.16);
-  --sky: #38bdf8;
+  --card-bg: transparent;
+  --sky-light: rgba(56, 189, 248, 0.12);
+  --sky: #7dd3fc;
   --sky-dark: #38bdf8;
-  --border: rgba(125, 211, 252, 0.35);
-  --text: #f8fafc;
-  --muted: #bae6fd;
+  --border: rgba(125, 211, 252, 0.34);
+  --text: #e0f2fe;
+  --muted: rgba(186, 230, 253, 0.72);
   --success: #34d399;
+  --mono: "JetBrains Mono", "Consolas", "Courier New", monospace;
 }
 
 * {
@@ -19,7 +20,7 @@
 html, body {
   height: 100%;
   background: #000000;
-  color: #ffffff;
+  color: #e0f2fe;
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   overflow: hidden;
 }
@@ -61,18 +62,24 @@ html, body {
   padding: 0 12px;
 }
 
-/* Transparent Glass Floating Cards (spread middle -> left & right) */
+/* Sci-Fi FUI Wireframe Panels on Plain Black (spread middle -> left & right) */
 .card {
+  position: relative;
   flex: 1 1 320px;
   max-width: 440px;
-  background: var(--card-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: transparent;
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 18px;
-  padding: 14px 16px;
-  box-shadow: 0 10px 34px rgba(14, 165, 233, 0.16);
+  border-radius: 2px;
+  padding: 12px 14px;
+  background-image:
+    linear-gradient(to right, var(--sky) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--sky) 1px, transparent 1px),
+    linear-gradient(to left, var(--sky) 1px, transparent 1px),
+    linear-gradient(to top, var(--sky) 1px, transparent 1px);
+  background-size: 10px 10px;
+  background-repeat: no-repeat;
+  background-position: top left, top left, bottom right, bottom right;
 }
 
 .card-head {
@@ -80,13 +87,16 @@ html, body {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(125, 211, 252, 0.2);
 }
 
 .card h2 {
-  font-size: 0.84rem;
+  font-family: var(--mono);
+  font-size: 0.74rem;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--sky-dark);
+  letter-spacing: 0.14em;
+  color: var(--sky);
 }
 
 .muted { color: var(--muted); font-size: 0.86rem; }
@@ -103,43 +113,48 @@ html, body {
   outline: none;
 }
 
-/* Diagnostic Scanner HUD (Transparent Glass) */
-.hud-card { background: rgba(8, 24, 48, 0.30); }
-.hud-card.thermal { border-color: rgba(248, 113, 113, 0.55); background: rgba(45, 10, 18, 0.34); }
+/* Diagnostic Scanner FUI on Plain Black */
+.hud-card { background-color: transparent; }
+.hud-card.thermal { border-color: rgba(248, 113, 113, 0.6); }
 
 .hud-badge {
-  font-size: 0.7rem;
+  font-family: var(--mono);
+  font-size: 0.66rem;
   font-weight: 700;
-  letter-spacing: 0.1em;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--sky-light);
-  color: var(--sky-dark);
+  letter-spacing: 0.14em;
+  padding: 2px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--sky);
 }
 
-.hud-grid { display: grid; grid-template-columns: 104px 1fr; gap: 12px; align-items: center; }
-.hud-svg { width: 96px; height: 96px; animation: hudSpin 14s linear infinite; }
+.hud-grid { display: grid; grid-template-columns: 100px 1fr; gap: 12px; align-items: center; }
+.hud-svg { width: 92px; height: 92px; animation: hudSpin 14s linear infinite; }
 @keyframes hudSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-.hud-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.hud-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .hud-stat {
-  background: rgba(15, 23, 42, 0.38);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 6px 10px;
+  background: transparent;
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  border-radius: 2px;
+  padding: 5px 8px;
   display: flex;
   flex-direction: column;
 }
-.hud-stat span { font-size: 0.64rem; letter-spacing: 0.08em; color: var(--muted); }
-.hud-stat strong { font-size: 0.9rem; color: #7dd3fc; }
+.hud-stat span { font-family: var(--mono); font-size: 0.62rem; letter-spacing: 0.1em; color: var(--muted); }
+.hud-stat strong { font-family: var(--mono); font-size: 0.86rem; color: #e0f2fe; }
 
 .hud-trend {
   width: 100%;
-  height: 56px;
+  height: 58px;
   margin-top: 8px;
-  background: rgba(15, 23, 42, 0.35);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  background:
+    linear-gradient(rgba(125, 211, 252, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(125, 211, 252, 0.08) 1px, transparent 1px);
+  background-size: 14px 14px;
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  border-radius: 2px;
 }
 
 .hud-symptoms { margin-top: 8px; font-size: 0.88rem; color: var(--text); line-height: 1.4; }
