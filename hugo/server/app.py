@@ -338,6 +338,10 @@ def _register_core_apis(
     async def api_biomarkers():
         return orchestrator.get_telemetry_snapshot().get("biomarkers", {})
 
+    @application.get("/api/rppg-fer")
+    async def api_rppg_fer():
+        return orchestrator.rppg_fer.last_snapshot.to_dict()
+
     @application.post("/api/event")
     async def post_event(body: EventIn):
         try:

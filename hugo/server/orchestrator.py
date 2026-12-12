@@ -27,6 +27,7 @@ from hugo.events.models import HugoEvent, EventType
 from hugo.identity.recognizer import IdentityService
 from hugo.identity.vision import extract_face_embedding_from_b64
 from hugo.sensors.biomarkers import analyze_facial_fever_flush, estimate_stress_biomarkers
+from hugo.sensors.rppg_fer import RppgFerAnalyzer
 from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading
 from hugo.serial_bridge.bridge import ArduinoSerialBridge
 from hugo.server.log_buffer import get_live_log_buffer
@@ -136,6 +137,7 @@ class HugoOrchestrator:
         self._latest_fever_flush: tuple[float, bool] = (0.0, False)
         self.drive = DriveController()
         self.monitoring_schedule = MonitoringSchedule()
+        self.rppg_fer = RppgFerAnalyzer()
         self.caregiver = CaregiverNotifier(
             webhook_url=self.settings.caregiver_webhook_url,
             caregiver_name=self.settings.caregiver_name,
@@ -236,6 +238,9 @@ class HugoOrchestrator:
         bio.fever_flush_score = self._latest_fever_flush[0]
         bio.fever_screen_flag = self._latest_fever_flush[1]
         reading["biomarkers"] = bio.to_dict()
+        reading["rppg_fer"] = self.rppg_fer.last_snapshot.to_dict()
+        if reading.get("heart_rate_bpm") is None and self.rppg_fer.last_snapshot.rppg_bpm is not None:
+            reading["heart_rate_bpm"] = self.rppg_fer.last_snapshot.rppg_bpm
         return reading
 
     def get_admin_snapshot(self) -> dict[str, Any]:
@@ -301,6 +306,9 @@ class HugoOrchestrator:
             track = await asyncio.to_thread(analyze_frame_for_follow_and_obstacle, frame_b64)
             self.drive.update_vision(track)
             self._latest_fever_flush = await asyncio.to_thread(analyze_facial_fever_flush, frame_b64)
+            rppg_snap = await asyncio.to_thread(self.rppg_fer.process_frame_b64, frame_b64)
+            if rppg_snap.rppg_bpm is not None:
+                self.sensor_loop.latest_reading.heart_rate_bpm = rppg_snap.rppg_bpm
             emb = await asyncio.to_thread(extract_face_embedding_from_b64, frame_b64)
             if emb is not None:
                 self._latest_face_embedding = emb

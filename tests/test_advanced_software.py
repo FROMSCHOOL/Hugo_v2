@@ -17,6 +17,7 @@ from hugo.sensors.biomarkers import (
     detect_cough_from_wav,
     estimate_stress_biomarkers,
 )
+from hugo.sensors.rppg_fer import FER_LABELS, RppgFerAnalyzer
 
 
 def _make_wav(samples: np.ndarray, sr: int = 16000) -> bytes:
@@ -64,6 +65,24 @@ class TestAdvancedSoftwareFeatures(unittest.TestCase):
         score, flag = analyze_facial_fever_flush(base64.b64encode(jpg.tobytes()).decode("ascii"))
         self.assertGreater(score, 0.19)
         self.assertTrue(flag)
+
+    def test_rppg_pulse_bpm_and_pytorch_fer_inference(self) -> None:
+        analyzer = RppgFerAnalyzer()
+        # Simulate 30 frames @ 10 FPS (3.0s) with a 1.2 Hz (72 BPM) subtle green-channel pulse
+        t0 = 1000.0
+        for i in range(32):
+            ts = t0 + i * 0.1
+            pulse = 4.0 * math.sin(2.0 * math.pi * 1.2 * (i * 0.1))
+            img = np.zeros((80, 80, 3), dtype=np.uint8)
+            g_val = int(max(0, min(255, 140 + pulse)))
+            img[15:65, 15:65] = (110, g_val, 195)  # BGR warm skin with green pulse
+            _, jpg = cv2.imencode(".jpg", img)
+            snap = analyzer.process_frame_b64(base64.b64encode(jpg.tobytes()).decode("ascii"), timestamp=ts)
+        self.assertIsNotNone(snap.rppg_bpm)
+        self.assertGreaterEqual(snap.rppg_bpm, 55.0)
+        self.assertLessEqual(snap.rppg_bpm, 90.0)
+        self.assertIn(snap.emotion, FER_LABELS)
+        self.assertTrue(snap.model_loaded)
 
 
 if __name__ == "__main__":
