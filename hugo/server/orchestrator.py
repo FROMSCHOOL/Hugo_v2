@@ -328,11 +328,41 @@ class HugoOrchestrator:
                     )
                     return
 
-                if any(p in spoken_lower for p in ("fist bump", "ba-la-la", "balala")):
-                    await self.arduino.send_arm_gesture("WAVE")
+                if any(p in spoken_lower for p in ("breathing exercise", "calm me", "panic", "anxious", "stressed")):
+                    steps = [
+                        "Inhale slowly through your nose for 4 seconds.",
+                        "Hold gently for 4 seconds while relaxing your shoulders.",
+                        "Exhale steadily through your mouth for 6 seconds.",
+                        "Repeat for 4 cycles while I monitor your chest telemetry.",
+                    ]
+                    await self.arduino.send_arm_gesture("COMFORT_REACH")
+                    await self._push_tablet({
+                        "type": "speak",
+                        "ui_status": UIState.LOLLIPOP_MODE.value,
+                        "eye_expression": "caring",
+                        "spoken_text": "[sigh] Your stress indicators appear elevated. Let us regulate your breathing together.",
+                        "results_summary": "Guided Autonomic Breathing & Relaxation Protocol",
+                        "training_or_care_steps": steps,
+                        "offer_lollipop": True,
+                        "show_rating": True,
+                    })
                     await self._speak_and_sync(
-                        spoken_text="[laugh] Ba-la-la-la-la! You are doing great.",
-                        eye_expression="happy",
+                        spoken_text="[sigh] Let us slow your breathing together. Follow the steps on screen, and take a lollipop for comfort.",
+                        eye_expression="caring",
+                        ui_status=UIState.LOLLIPOP_MODE.value,
+                        post_ui_status=UIState.LISTENING.value,
+                    )
+                    return
+
+                if any(p in spoken_lower for p in ("medication check", "my medications", "my allergies", "medical profile")):
+                    u = self.state_machine.context.active_user
+                    mp = u.medical_profile if u else {}
+                    meds = mp.get("medications") or "none recorded"
+                    allergies = mp.get("allergies") or "none recorded"
+                    conds = mp.get("conditions") or "none recorded"
+                    await self._speak_and_sync(
+                        spoken_text=f"[clear throat] Your saved medical summary lists medications: {meds}, allergies: {allergies}, and conditions: {conds}.",
+                        eye_expression="attentive",
                         ui_status=UIState.SPEAKING.value,
                         post_ui_status=UIState.LISTENING.value,
                     )
