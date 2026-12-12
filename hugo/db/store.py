@@ -100,6 +100,17 @@ class ProfileStore:
                     anomaly INTEGER NOT NULL DEFAULT 0,
                     notes TEXT NOT NULL DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS care_dataset (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    person_id TEXT,
+                    user_name TEXT NOT NULL DEFAULT '',
+                    pain_rating INTEGER,
+                    problem_text TEXT NOT NULL DEFAULT '',
+                    care_response TEXT NOT NULL DEFAULT '',
+                    remedies_json TEXT NOT NULL DEFAULT '[]',
+                    recorded_at REAL NOT NULL
+                );
                 """
             )
 
@@ -316,3 +327,41 @@ class ProfileStore:
             }
             for r in rows
         ]
+
+    def save_care_dataset_entry(
+        self,
+        *,
+        person_id: str | None,
+        user_name: str,
+        pain_rating: int | None,
+        problem_text: str,
+        care_response: str,
+        remedies: list[str],
+    ) -> None:
+        """Persist symptom/pain check-in & remedy suggestions to SQLite and JSONL dataset."""
+        now = time.time()
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO care_dataset (
+                    person_id, user_name, pain_rating, problem_text, care_response, remedies_json, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (person_id, user_name, pain_rating, problem_text, care_response, json.dumps(remedies), now),
+            )
+        jsonl_path = self._db_path.parent / "hugo_care_dataset.jsonl"
+        record = {
+            "recorded_at": now,
+            "person_id": person_id,
+            "user_name": user_name,
+            "pain_rating": pain_rating,
+            "problem_text": problem_text,
+            "care_response": care_response,
+            "remedies": remedies,
+        }
+        try:
+            jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+            with jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass

@@ -1,13 +1,13 @@
 :root {
   --bg: #000000;
-  --card-bg: rgba(255, 255, 255, 0.96);
-  --sky-light: #e0f2fe;
+  --card-bg: rgba(8, 20, 38, 0.28);
+  --sky-light: rgba(56, 189, 248, 0.16);
   --sky: #38bdf8;
-  --sky-dark: #0284c7;
-  --border: #bae6fd;
-  --text: #0f172a;
-  --muted: #64748b;
-  --success: #10b981;
+  --sky-dark: #38bdf8;
+  --border: rgba(125, 211, 252, 0.35);
+  --text: #f8fafc;
+  --muted: #bae6fd;
+  --success: #34d399;
 }
 
 * {
@@ -48,23 +48,31 @@ html, body {
 
 .overlay-stack {
   width: 100%;
-  max-width: 660px;
+  max-width: 1220px;
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 18px;
   z-index: 10;
   margin-top: auto;
   margin-bottom: auto;
+  padding: 0 12px;
 }
 
-/* White & Sky-Blue Floating Cards (only visible when triggered) */
+/* Transparent Glass Floating Cards (spread middle -> left & right) */
 .card {
+  flex: 1 1 320px;
+  max-width: 440px;
   background: var(--card-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   color: var(--text);
-  border: 1.5px solid var(--border);
+  border: 1px solid var(--border);
   border-radius: 18px;
   padding: 14px 16px;
-  box-shadow: 0 12px 40px rgba(56, 189, 248, 0.22);
+  box-shadow: 0 10px 34px rgba(14, 165, 233, 0.16);
 }
 
 .card-head {
@@ -95,9 +103,9 @@ html, body {
   outline: none;
 }
 
-/* Diagnostic Scanner HUD */
-.hud-card { background: linear-gradient(135deg, #f0f9ff 0%, #ffffff 85%); }
-.hud-card.thermal { border-color: #fca5a5; background: linear-gradient(135deg, #fef2f2 0%, #ffffff 85%); }
+/* Diagnostic Scanner HUD (Transparent Glass) */
+.hud-card { background: rgba(8, 24, 48, 0.30); }
+.hud-card.thermal { border-color: rgba(248, 113, 113, 0.55); background: rgba(45, 10, 18, 0.34); }
 
 .hud-badge {
   font-size: 0.7rem;
@@ -115,7 +123,7 @@ html, body {
 
 .hud-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .hud-stat {
-  background: #ffffff;
+  background: rgba(15, 23, 42, 0.38);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 6px 10px;
@@ -123,13 +131,13 @@ html, body {
   flex-direction: column;
 }
 .hud-stat span { font-size: 0.64rem; letter-spacing: 0.08em; color: var(--muted); }
-.hud-stat strong { font-size: 0.9rem; color: var(--sky-dark); }
+.hud-stat strong { font-size: 0.9rem; color: #7dd3fc; }
 
 .hud-trend {
   width: 100%;
   height: 56px;
   margin-top: 8px;
-  background: #f0f9ff;
+  background: rgba(15, 23, 42, 0.35);
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -160,18 +168,18 @@ html, body {
   gap: 2px;
   padding: 8px 4px;
   border-radius: 12px;
-  border: 2px solid transparent;
-  background: #f8fafc;
-  color: var(--text);
+  border: 1px solid rgba(125, 211, 252, 0.28);
+  background: rgba(15, 23, 42, 0.38);
+  color: #f8fafc;
   transition: transform 0.12s ease, border-color 0.15s ease;
 }
 .emoji-btn .face { font-size: 1.45rem; line-height: 1; }
 .emoji-btn .num { font-size: 0.72rem; font-weight: 700; }
-.emoji-btn.lvl-1, .emoji-btn.lvl-2 { background: #dcfce7; border-color: #86efac; }
-.emoji-btn.lvl-3, .emoji-btn.lvl-4 { background: #ecfccb; border-color: #bef264; }
-.emoji-btn.lvl-5, .emoji-btn.lvl-6 { background: #fef9c3; border-color: #fde047; }
-.emoji-btn.lvl-7, .emoji-btn.lvl-8 { background: #ffedd5; border-color: #fdba74; }
-.emoji-btn.lvl-9, .emoji-btn.lvl-10 { background: #fee2e2; border-color: #fca5a5; }
+.emoji-btn.lvl-1, .emoji-btn.lvl-2 { background: rgba(22, 101, 52, 0.32); border-color: rgba(134, 239, 172, 0.45); }
+.emoji-btn.lvl-3, .emoji-btn.lvl-4 { background: rgba(63, 98, 18, 0.32); border-color: rgba(190, 242, 100, 0.45); }
+.emoji-btn.lvl-5, .emoji-btn.lvl-6 { background: rgba(133, 77, 14, 0.32); border-color: rgba(253, 224, 71, 0.45); }
+.emoji-btn.lvl-7, .emoji-btn.lvl-8 { background: rgba(154, 52, 18, 0.36); border-color: rgba(253, 186, 116, 0.5); }
+.emoji-btn.lvl-9, .emoji-btn.lvl-10 { background: rgba(153, 27, 27, 0.4); border-color: rgba(252, 165, 165, 0.55); }
 .emoji-btn.selected { transform: scale(1.07); border-color: var(--sky-dark); box-shadow: 0 4px 12px rgba(2, 132, 199, 0.25); }
 
 .sat-row {

@@ -217,6 +217,20 @@ class CareStateMachine:
                         eye_expression=EyeExpression.HAPPY,
                         prompt_text=f"Hello Hugo, it is {match.profile.name}. I just selected my profile.",
                     )
+            if "pain_rating" in payload and payload["pain_rating"] is not None and not utterance and not confirm_button:
+                rating = int(payload["pain_rating"])
+                self.context.care_mode = CareMode.TRIAGE_AND_COMFORT
+                self.context.ui_state = UIState.THINKING
+                self.context.eye_expression = EyeExpression.CARING if rating < 7 else EyeExpression.ALERT
+                return RoutingDecision(
+                    action="ai_reason",
+                    ui_state=UIState.THINKING,
+                    eye_expression=self.context.eye_expression,
+                    prompt_text=(
+                        f"I just rated my pain {rating} out of 10. "
+                        "Ask me gently what happened and what I am feeling so you can note down my problem and suggest Ayurvedic remedies, care steps, or normal over-the-counter options."
+                    ),
+                )
 
         if self.context.is_active and (confirm_button or is_satisfaction_phrase(utterance)):
             self.context.satisfaction_confirmed = True

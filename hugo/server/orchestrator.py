@@ -459,6 +459,16 @@ class HugoOrchestrator:
         ctx.history_turns.append({"role": "user", "content": decision.prompt_text})
         ctx.history_turns.append({"role": "assistant", "content": ai_resp.spoken_text})
 
+        if ctx.pain_rating is not None or ai_resp.training_or_care_steps or ai_resp.results_summary:
+            self.store.save_care_dataset_entry(
+                person_id=user.person_id if user else None,
+                user_name=user.name if user else "Unknown",
+                pain_rating=ctx.pain_rating,
+                problem_text=decision.prompt_text,
+                care_response=ai_resp.results_summary or ai_resp.spoken_text,
+                remedies=ai_resp.training_or_care_steps,
+            )
+
         if ai_resp.offer_lollipop:
             arm_cmd = "OFFER_LOLLIPOP"
         elif decision.needs_surfing:
