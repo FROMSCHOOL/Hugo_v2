@@ -6,11 +6,12 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -225,6 +226,25 @@ def _register_core_apis(
             "users": [{"person_id": u.person_id, "name": u.name} for u in users],
         }
 
+    @application.get("/api/care-dataset")
+    async def list_care_dataset(limit: int = 50):
+        return {"entries": orchestrator.store.list_care_dataset(limit=max(1, min(200, limit)))}
+
+    @application.get("/api/metrics")
+    async def api_metrics():
+        ctx = orchestrator.state_machine.context
+        return {
+            "status": "ok",
+            "uptime_seconds": round(time.time() - orchestrator.started_at, 1),
+            "ui_state": ctx.ui_state.value,
+            "queue_depth": orchestrator.bus.pending_count,
+            "tts_ready": orchestrator.tts_ready,
+            "stt_ready": orchestrator.stt_ready,
+            "serial_status": orchestrator.arduino.serial_status,
+            "drive": orchestrator.drive.snapshot(),
+            "tablet_clients": tablet_manager.count,
+        }
+
     @application.post("/api/event")
     async def post_event(body: EventIn):
         ev = normalize_event(
@@ -291,19 +311,26 @@ def _register_admin_routes(
 ) -> None:
     """Register Admin Dashboard, simulation APIs, and /ws/admin WebSocket."""
 
-    @app.get("/api/admin/overview")
+    def _require_admin_auth(request: Request) -> None:
+        if not cfg.admin_token:
+            return
+        tok = request.headers.get("X-Admin-Token") or request.query_params.get("token") or ""
+        if tok != cfg.admin_token:
+            raise HTTPException(status_code=401, detail="Invalid or missing admin token")
+
+    @app.get("/api/admin/overview", dependencies=[Depends(_require_admin_auth)])
     async def admin_overview():
         snap = orchestrator.get_admin_snapshot()
         snap["tablet_clients"] = tablet_manager.count
         snap["admin_clients"] = admin_manager.count
         return snap
 
-    @app.post("/api/admin/interrupt")
+    @app.post("/api/admin/interrupt", dependencies=[Depends(_require_admin_auth)])
     async def admin_interrupt():
         interrupted = await orchestrator.interrupt_speech()
         return {"interrupted": interrupted}
 
-    @app.post("/api/admin/reset-session")
+    @app.post("/api/admin/reset-session", dependencies=[Depends(_require_admin_auth)])
     async def admin_reset_session():
         await orchestrator.interrupt_speech()
         orchestrator.state_machine.context.reset()
@@ -312,12 +339,12 @@ def _register_admin_routes(
         await orchestrator._push_tablet({"type": "session_closed", "ui_status": "IDLE", "eye_expression": "calm"})
         return {"reset": True}
 
-    @app.post("/api/admin/serial/reconnect")
+    @app.post("/api/admin/serial/reconnect", dependencies=[Depends(_require_admin_auth)])
     async def admin_serial_reconnect():
         status = await orchestrator.arduino.reconnect()
         return {"serial_status": status}
 
-    @app.post("/api/admin/drive")
+    @app.post("/api/admin/drive", dependencies=[Depends(_require_admin_auth)])
     async def admin_drive(body: dict[str, Any]):
         mode = body.get("mode")
         cmd = body.get("cmd")
@@ -330,7 +357,7 @@ def _register_admin_routes(
         await orchestrator._push_admin({"type": "drive_state", "drive": snap})
         return {"ok": True, "drive": snap}
 
-    @app.post("/api/admin/simulate")
+    @app.post("/api/admin/simulate", dependencies=[Depends(_require_admin_auth)])
     async def admin_simulate(body: SimulateIn):
         act = body.action.lower().strip()
         if act == "proximity":
@@ -358,6 +385,11 @@ def _register_admin_routes(
 
     @app.websocket("/ws/admin")
     async def admin_websocket(ws: WebSocket):
+        if cfg.admin_token:
+            tok = ws.headers.get("x-admin-token") or ws.query_params.get("token") or ""
+            if tok != cfg.admin_token:
+                await ws.close(code=4401)
+                return
         await admin_manager.connect(ws)
         snap = orchestrator.get_admin_snapshot()
         snap["tablet_clients"] = tablet_manager.count

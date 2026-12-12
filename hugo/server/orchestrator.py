@@ -96,6 +96,7 @@ class HugoOrchestrator:
         )
         self.stt = OfflineSTTEngine()
         self.stt_ready = False
+        self.started_at = time.time()
         self.drive = DriveController()
 
         self.bus.subscribe(self.process_event)
@@ -135,6 +136,7 @@ class HugoOrchestrator:
         await self.sensor_loop.stop()
         await self.arduino.stop()
         await self.bus.stop()
+        await self.ai_client.aclose()
         self.store.close()
 
     async def interrupt_speech(self) -> bool:
@@ -234,6 +236,8 @@ class HugoOrchestrator:
     async def process_event(self, event: HugoEvent) -> None:
         """Handle a single normalized event from the AsyncEventBus."""
         if event.event_type == EventType.CAMERA_FRAME:
+            if self.bus.pending_count > 3:
+                return
             frame_b64 = str(event.payload.get("frame_b64", ""))
             track = await asyncio.to_thread(analyze_frame_for_follow_and_obstacle, frame_b64)
             self.drive.update_vision(track)

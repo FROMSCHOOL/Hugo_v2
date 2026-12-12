@@ -369,3 +369,23 @@ class ProfileStore:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass
+
+    def list_care_dataset(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return recent care dataset entries (pain, problem, remedies), newest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM care_dataset ORDER BY recorded_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "person_id": r["person_id"],
+                "user_name": r["user_name"],
+                "pain_rating": r["pain_rating"],
+                "problem_text": r["problem_text"],
+                "care_response": r["care_response"],
+                "remedies": json.loads(r["remedies_json"]),
+                "recorded_at": float(r["recorded_at"]),
+            }
+            for r in rows
+        ]

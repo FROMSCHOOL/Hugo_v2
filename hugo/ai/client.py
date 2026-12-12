@@ -208,6 +208,12 @@ class HackClubAIClient:
             self._http = httpx.AsyncClient(timeout=self._timeout)
         return self._http
 
+    async def aclose(self) -> None:
+        """Close the persistent HTTP client cleanly on shutdown."""
+        if self._http is not None and not getattr(self._http, "is_closed", False):
+            await self._http.aclose()
+            self._http = None
+
     async def complete(
         self,
         messages: list[dict[str, str]],
