@@ -81,7 +81,6 @@ def analyze_frame_for_follow_and_obstacle(frame_b64: str) -> VisionTrackResult:
     if cascade is not None:
         faces = cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(28, 28))
         if len(faces) > 0:
-            # Largest detected person/face
             x, y, fw, fh = max(faces, key=lambda r: int(r[2]) * int(r[3]))
             cx = x + fw * 0.5
             dx = (cx - (w * 0.5)) / max(1.0, w * 0.5)
@@ -90,8 +89,30 @@ def analyze_frame_for_follow_and_obstacle(frame_b64: str) -> VisionTrackResult:
                 person_detected=True,
                 person_dx=round(max(-1.0, min(1.0, dx)), 3),
                 person_area=round(area, 4),
-                cam_obstacle_center=False,  # Person is in front, not a dead wall
+                cam_obstacle_center=False,
             )
+
+    # Always-available OpenCV fallback: YCrCb skin/person contour tracker for Follow-Me
+    try:
+        ycrcb = cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb)
+        mask = cv2.inRange(ycrcb, np.array([0, 133, 77], dtype=np.uint8), np.array([255, 173, 127], dtype=np.uint8))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if contours:
+            largest = max(contours, key=cv2.contourArea)
+            c_area = float(cv2.contourArea(largest))
+            frame_area = float(max(1, w * h))
+            if c_area / frame_area >= 0.015:
+                x, y, fw, fh = cv2.boundingRect(largest)
+                cx = x + fw * 0.5
+                dx = (cx - (w * 0.5)) / max(1.0, w * 0.5)
+                return VisionTrackResult(
+                    person_detected=True,
+                    person_dx=round(max(-1.0, min(1.0, dx)), 3),
+                    person_area=round(c_area / frame_area, 4),
+                    cam_obstacle_center=False,
+                )
+    except Exception:
+        pass
 
     return VisionTrackResult(cam_obstacle_center=cam_obstacle)
 

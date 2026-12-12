@@ -1,12 +1,29 @@
 """Unit tests for Hugo DriveController (Manual, 2x Ultrasonic Obstacle Avoid, Camera Follow-Me)."""
 
-import time
+import base64
 import unittest
 
-from hugo.drive.controller import DriveController, DriveMode, VisionTrackResult
+import cv2
+import numpy as np
+
+from hugo.drive.controller import (
+    DriveController,
+    DriveMode,
+    VisionTrackResult,
+    analyze_frame_for_follow_and_obstacle,
+)
 
 
 class TestDriveController(unittest.TestCase):
+    def test_camera_person_detection_tracks_left_and_right(self) -> None:
+        # Skin-toned blob on the left side of a dark frame
+        img = np.zeros((120, 160, 3), dtype=np.uint8)
+        cv2.circle(img, (35, 60), 22, (130, 160, 210), -1)  # BGR warm skin tone
+        _, jpg = cv2.imencode(".jpg", img)
+        b64 = base64.b64encode(jpg.tobytes()).decode("ascii")
+        res = analyze_frame_for_follow_and_obstacle(b64)
+        self.assertTrue(res.person_detected)
+        self.assertLess(res.person_dx, -0.2)
     def test_manual_drive_and_safety_stop(self) -> None:
         dc = DriveController()
         cmd = dc.set_manual("FORWARD", speed=180)

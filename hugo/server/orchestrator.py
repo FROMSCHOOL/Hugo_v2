@@ -327,6 +327,39 @@ class HugoOrchestrator:
                         post_ui_status=UIState.LISTENING.value,
                     )
                     return
+
+                if any(p in spoken_lower for p in ("fist bump", "ba-la-la", "balala")):
+                    await self.arduino.send_arm_gesture("WAVE")
+                    await self._speak_and_sync(
+                        spoken_text="[laugh] Ba-la-la-la-la! You are doing great.",
+                        eye_expression="happy",
+                        ui_status=UIState.SPEAKING.value,
+                        post_ui_status=UIState.LISTENING.value,
+                    )
+                    return
+
+                if any(p in spoken_lower for p in ("scan me", "body scan", "hyperspectral scan", "check my vitals")):
+                    latest = self.sensor_loop.latest_reading
+                    await self.arduino.send_arm_gesture("POINT_UI")
+                    summary = (
+                        f"ECG: {latest.ecg_raw if latest.ecg_raw is not None else 'standby'}, "
+                        f"EMG: {latest.emg_raw if latest.emg_raw is not None else 'standby'}, "
+                        f"Air(MQ135): {latest.mq135_raw if latest.mq135_raw is not None else 'standby'}, "
+                        f"Temp: {latest.temp_c if latest.temp_c is not None else '--'}°C"
+                    )
+                    await self._push_tablet({
+                        "type": "ui_state",
+                        "ui_status": UIState.ALERT_CHECK.value,
+                        "eye_expression": "attentive",
+                        "prompt": summary,
+                    })
+                    await self._speak_and_sync(
+                        spoken_text="[clear throat] Running full biometric scan now. On a scale of 1 to 10, how would you rate your comfort?",
+                        eye_expression="attentive",
+                        ui_status=UIState.ALERT_CHECK.value,
+                        post_ui_status=UIState.LISTENING.value,
+                    )
+                    return
         elif event.event_type == EventType.SCHEDULED_TICK:
             readings = event.payload.get("readings", {})
             if isinstance(readings, dict):
