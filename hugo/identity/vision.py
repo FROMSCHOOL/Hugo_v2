@@ -32,14 +32,17 @@ def extract_face_embedding_from_b64(frame_b64: str) -> list[float] | None:
         if img is not None and img.size > 0:
             clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
             eq = clahe.apply(img)
-            cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-            detector = cv2.CascadeClassifier(cascade_path)
-            faces = detector.detectMultiScale(eq, scaleFactor=1.12, minNeighbors=4, minSize=(30, 30))
-            if len(faces) > 0:
-                x, y, w, h = max(faces, key=lambda r: r[2] * r[3])
-                patch = eq[y : y + h, x : x + w]
-            else:
-                patch = eq
+            patch = eq
+            cls = getattr(cv2, "CascadeClassifier", None)
+            data_mod = getattr(cv2, "data", None)
+            if cls is not None and data_mod is not None:
+                cascade_path = data_mod.haarcascades + "haarcascade_frontalface_default.xml"
+                detector = cls(cascade_path)
+                if not detector.empty():
+                    faces = detector.detectMultiScale(eq, scaleFactor=1.12, minNeighbors=4, minSize=(30, 30))
+                    if len(faces) > 0:
+                        x, y, w, h = max(faces, key=lambda r: r[2] * r[3])
+                        patch = eq[y : y + h, x : x + w]
             resized = cv2.resize(patch, (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
             gx = cv2.Sobel(resized, cv2.CV_32F, 1, 0, ksize=3)
             gy = cv2.Sobel(resized, cv2.CV_32F, 0, 1, ksize=3)

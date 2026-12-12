@@ -104,6 +104,7 @@ class HugoOrchestrator:
         self.stt = OfflineSTTEngine()
         self.stt_ready = False
         self.started_at = time.time()
+        self._latest_face_embedding: list[float] | None = None
         self.drive = DriveController()
         self.caregiver = CaregiverNotifier(
             webhook_url=self.settings.caregiver_webhook_url,
@@ -264,6 +265,8 @@ class HugoOrchestrator:
             track = await asyncio.to_thread(analyze_frame_for_follow_and_obstacle, frame_b64)
             self.drive.update_vision(track)
             emb = await asyncio.to_thread(extract_face_embedding_from_b64, frame_b64)
+            if emb is not None:
+                self._latest_face_embedding = emb
             if emb is not None and self.state_machine.context.active_user is None:
                 match = self.identity.identify(face_embedding=emb)
                 if match.matched and match.profile is not None:
@@ -279,6 +282,12 @@ class HugoOrchestrator:
 
         if event.event_type in (EventType.AUDIO_DISTRESS, EventType.USER_SPEECH):
             await self.interrupt_speech()
+            if (
+                event.event_type == EventType.USER_SPEECH
+                and self._latest_face_embedding is not None
+                and "face_embedding" not in event.payload
+            ):
+                event.payload["face_embedding"] = self._latest_face_embedding
             if event.event_type == EventType.USER_SPEECH:
                 spoken_lower = str(event.payload.get("text", "")).lower()
                 if any(p in spoken_lower for p in ("follow me", "come with me", "stay with me")):
