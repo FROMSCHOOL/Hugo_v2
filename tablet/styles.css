@@ -129,9 +129,14 @@ html, body {
   color: var(--sky);
 }
 
-.hud-grid { display: grid; grid-template-columns: 100px 1fr; gap: 12px; align-items: center; }
-.hud-svg { width: 92px; height: 92px; animation: hudSpin 14s linear infinite; }
-@keyframes hudSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.hud-grid { display: grid; grid-template-columns: 136px 1fr; gap: 12px; align-items: center; }
+.hud-bio-canvas {
+  width: 136px;
+  height: 164px;
+  display: block;
+  border: 1px solid rgba(0, 229, 255, 0.25);
+  background: #050b14;
+}
 
 .hud-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .hud-stat {

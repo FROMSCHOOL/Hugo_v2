@@ -185,6 +185,9 @@
         hudCard.classList.toggle("thermal", st === "ALERT_CHECK");
         if (hudTitle) hudTitle.textContent = st === "SURFING" ? "THERMAL & SEARCH MAP HUD" : "DIAGNOSTIC SCANNER HUD";
         if (hudBadge) hudBadge.textContent = st === "ALERT_CHECK" ? "ANOMALY" : st;
+        if (window.HugoBiometricRig) {
+          window.HugoBiometricRig.setMode(st === "SURFING" ? "ROTATE" : "SCAN", st);
+        }
       }
       return;
     }
@@ -202,6 +205,10 @@
         hudCard.classList.toggle("thermal", msg.ui_status === "ALERT_CHECK");
         if (hudSymptoms && msg.results_summary) {
           hudSymptoms.textContent = msg.results_summary;
+        }
+        if (window.HugoBiometricRig) {
+          const hasSteps = Array.isArray(msg.training_or_care_steps) && msg.training_or_care_steps.length > 0;
+          window.HugoBiometricRig.setMode(hasSteps ? "TRAIN" : (msg.ui_status === "SURFING" ? "ROTATE" : "SCAN"), msg.ui_status);
         }
         drawHudTrend();
       }
