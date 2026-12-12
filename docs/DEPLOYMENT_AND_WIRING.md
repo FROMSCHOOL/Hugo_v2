@@ -1,4 +1,4 @@
-# Baymax Companion System — Arduino Mega 2560 Wiring & Deployment Guide
+# Hugo Companion System — Arduino Mega 2560 Wiring & Deployment Guide
 
 ## 1. Single Arduino Mega 2560 Pin Map
 
@@ -38,12 +38,12 @@ cp .env.example .env
 Edit `.env`:
 - `HACKCLUB_AI_BASE_URL=https://ai.hackclub.com/proxy/v1`
 - `HACKCLUB_AI_API_KEY=<your-key>`
-- `BAYMAX_SERIAL_PORT=/dev/ttyUSB0` (or `COM3` on Windows; set `BAYMAX_MOCK_SERIAL=true` to test without Mega)
-- `BAYMAX_TTS_BACKEND=chatterbox_turbo` (or `mock` for dry-run testing without GPU weights)
+- `HUGO_SERIAL_PORT=/dev/ttyUSB0` (or `COM3` on Windows; set `HUGO_MOCK_SERIAL=true` to test without Mega)
+- `HUGO_TTS_BACKEND=chatterbox_turbo` (or `mock` for dry-run testing without GPU weights)
 
 Run the server:
 ```bash
-uvicorn baymax.server.app:app --host 0.0.0.0 --port 8000
+uvicorn hugo.server.app:app --host 0.0.0.0 --port 8000
 ```
 
 ## 4. Stomach Tablet Connection
