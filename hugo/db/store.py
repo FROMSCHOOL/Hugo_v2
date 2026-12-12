@@ -349,7 +349,11 @@ class ProfileStore:
                 """,
                 (person_id, user_name, pain_rating, problem_text, care_response, json.dumps(remedies), now),
             )
-        jsonl_path = self._db_path.parent / "hugo_care_dataset.jsonl"
+        jsonl_path = (
+            Path(self._db_path).parent / "hugo_care_dataset.jsonl"
+            if self._db_path != ":memory:"
+            else Path("data") / "hugo_care_dataset.jsonl"
+        )
         record = {
             "recorded_at": now,
             "person_id": person_id,
