@@ -1,5 +1,5 @@
 /*
- * Baymax Arduino Mega 2560 Firmware
+ * Hugo Arduino Mega 2560 Firmware
  * Single-board controller for:
  *   - Arm Servos (Shoulder Pin 2, Elbow Pin 3, Wrist Pin 5)
  *   - Hand/Finger Servos (Thumb/Grip Pin 6, Index/Mid Pin 7, Ring/Pinky Pin 8)
