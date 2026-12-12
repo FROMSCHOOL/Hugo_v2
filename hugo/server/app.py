@@ -6,6 +6,9 @@ import asyncio
 import base64
 import json
 import logging
+import math
+import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -298,7 +301,10 @@ def _register_core_apis(
                     setattr(ms, key, bool(body[key]))
             for key in ("ecg_interval_s", "emg_interval_s", "mq135_interval_s"):
                 if key in body:
-                    setattr(ms, key, max(5.0, float(body[key])))
+                    val = float(body[key])
+                    if not math.isfinite(val):
+                        raise ValueError(f"{key} must be a finite number")
+                    setattr(ms, key, max(5.0, val))
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"ok": True, "schedule": ms.to_dict()}
@@ -391,7 +397,7 @@ def _register_admin_routes(
         if not cfg.admin_token:
             return
         tok = request.headers.get("X-Admin-Token") or request.query_params.get("token") or ""
-        if tok != cfg.admin_token:
+        if not secrets.compare_digest(tok, cfg.admin_token):
             raise HTTPException(status_code=401, detail="Invalid or missing admin token")
 
     @app.get("/favicon.ico", include_in_schema=False)
@@ -446,6 +452,8 @@ def _register_admin_routes(
         try:
             if act == "proximity":
                 dist = float(body.value if body.value is not None else 55.0)
+                if not math.isfinite(dist):
+                    raise ValueError("distance_cm must be finite")
                 ev = normalize_event(EventType.PROXIMITY_DETECTED, source="admin_sim", payload={"distance_cm": dist})
                 await orchestrator.bus.publish(ev)
             elif act == "distress":
@@ -475,7 +483,7 @@ def _register_admin_routes(
     async def admin_websocket(ws: WebSocket):
         if cfg.admin_token:
             tok = ws.headers.get("x-admin-token") or ws.query_params.get("token") or ""
-            if tok != cfg.admin_token:
+            if not secrets.compare_digest(tok, cfg.admin_token):
                 await ws.close(code=4401)
                 return
         await admin_manager.connect(ws)

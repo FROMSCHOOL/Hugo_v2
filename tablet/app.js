@@ -125,9 +125,17 @@
     if (hudTemp) hudTemp.textContent = t.temp_c != null ? `${Number(t.temp_c).toFixed(1)} °C` : "-- °C";
     if (hudHum) hudHum.textContent = t.humidity_pct != null ? `${Math.round(t.humidity_pct)} %` : "-- %";
     if (hudDist) hudDist.textContent = t.distance_cm != null ? `${Math.round(t.distance_cm)} cm` : "-- cm";
-    if (hudHr) hudHr.textContent = t.heart_rate_bpm != null ? `${Math.round(t.heart_rate_bpm)} bpm` : "-- bpm";
+    if (hudHr) {
+      if (t.heart_rate_bpm != null) hudHr.textContent = `${Math.round(t.heart_rate_bpm)} bpm`;
+      else if (t.ecg_raw != null) hudHr.textContent = `ECG ${Math.round(t.ecg_raw)}`;
+      else hudHr.textContent = "-- bpm";
+    }
     if (hudSpo2) {
-      if (t.spo2_pct != null) hudSpo2.textContent = `${Math.round(t.spo2_pct)}%`;
+      if (t.emg_raw != null || t.mq135_raw != null) {
+        const emgTxt = t.emg_raw != null ? `EMG ${Math.round(t.emg_raw)}` : "";
+        const mqTxt = t.mq135_raw != null ? `AQ ${Math.round(t.mq135_raw)}` : "";
+        hudSpo2.textContent = [emgTxt, mqTxt].filter(Boolean).join(" / ");
+      } else if (t.spo2_pct != null) hudSpo2.textContent = `${Math.round(t.spo2_pct)}%`;
       else if (t.distance_cm != null) hudSpo2.textContent = `${Math.round(t.distance_cm)} cm`;
       else hudSpo2.textContent = "--";
     }

@@ -139,10 +139,13 @@ class ProfileStore:
         voice_signature: list[float] | None = None,
     ) -> UserProfile:
         """Insert a new user profile and return it."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("User name cannot be empty")
         now = time.time()
         profile = UserProfile(
             person_id=person_id or f"usr_{uuid.uuid4().hex[:10]}",
-            name=name.strip(),
+            name=clean_name,
             baseline=baseline or json.loads(json.dumps(DEFAULT_BASELINE)),
             preferences=preferences or {"lollipop_flavor": "cherry", "comfort_mode": "lollipop"},
             face_embedding=face_embedding,
