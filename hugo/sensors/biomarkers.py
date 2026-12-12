@@ -5,11 +5,92 @@ from __future__ import annotations
 import base64
 import io
 import wave
+from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
+
+_SENSOR_CLASSES = ("normal", "elevated_stress", "air_voc_alert")
+_MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
+
+
+class SensorTimeSeriesML:
+    """Sliding-window PyTorch 1D-CNN + IsolationForest analyzer for ECG, EMG, and MQ-135."""
+
+    def __init__(self, seq_len: int = 32) -> None:
+        self._buf: deque[tuple[float, float, float]] = deque(maxlen=seq_len)
+        self._seq_len = seq_len
+        self._cnn = None
+        self._iforest = None
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        cnn_path = _MODELS_DIR / "hugo_sensor_cnn.pt"
+        iforest_path = _MODELS_DIR / "hugo_sensor_iforest.joblib"
+        if cnn_path.exists():
+            try:
+                import torch
+                import torch.nn as nn
+
+                cnn = nn.Sequential(
+                    nn.Conv1d(3, 16, kernel_size=3, padding=1),
+                    nn.ReLU(inplace=True),
+                    nn.Conv1d(16, 32, kernel_size=3, padding=1),
+                    nn.ReLU(inplace=True),
+                    nn.AdaptiveAvgPool1d(1),
+                    nn.Flatten(),
+                    nn.Linear(32, len(_SENSOR_CLASSES)),
+                )
+                cnn.load_state_dict(torch.load(str(cnn_path), map_location="cpu", weights_only=True))
+                cnn.eval()
+                self._cnn = cnn
+            except Exception:
+                self._cnn = None
+        if iforest_path.exists():
+            try:
+                import joblib
+
+                self._iforest = joblib.load(str(iforest_path))
+            except Exception:
+                self._iforest = None
+
+    def push_and_predict(self, ecg_raw: float, emg_raw: float, mq135_raw: float) -> dict[str, Any]:
+        self._buf.append((float(ecg_raw), float(emg_raw), float(mq135_raw)))
+        self._ensure_loaded()
+        arr = np.array(list(self._buf), dtype=np.float32) / 4095.0  # (T, 3)
+        if arr.shape[0] < self._seq_len:
+            pad = np.repeat(arr[:1], self._seq_len - arr.shape[0], axis=0)
+            arr = np.concatenate([pad, arr], axis=0)
+        win = np.clip(arr.T, 0.0, 1.0)  # (3, 32)
+
+        ml_class = "normal"
+        ml_conf = 0.0
+        iforest_anomaly = False
+        if self._cnn is not None:
+            import torch
+
+            with torch.no_grad():
+                logits = self._cnn(torch.from_numpy(win).unsqueeze(0))
+                probs = torch.softmax(logits, dim=-1)[0]
+                idx = int(torch.argmax(probs).item())
+                ml_class = _SENSOR_CLASSES[idx]
+                ml_conf = round(float(probs[idx].item()), 3)
+        if self._iforest is not None:
+            feat = np.concatenate([win.mean(axis=1), win.std(axis=1)])[None, :]
+            iforest_anomaly = int(self._iforest.predict(feat)[0]) == -1
+
+        return {
+            "sensor_ml_class": ml_class,
+            "sensor_ml_confidence": ml_conf,
+            "sensor_iforest_anomaly": iforest_anomaly,
+            "models_loaded": self._cnn is not None and self._iforest is not None,
+        }
 
 
 @dataclass(slots=True)

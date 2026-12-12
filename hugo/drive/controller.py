@@ -6,12 +6,31 @@ import base64
 import time
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
 from hugo.drive.slam import OccupancyGridSLAM
+
+_SSD_SESS = None
+
+
+def _get_ssd_session():
+    global _SSD_SESS
+    if _SSD_SESS is not None:
+        return _SSD_SESS
+    model_path = Path(__file__).resolve().parents[2] / "models" / "ssd_mobilenet_v1_12.onnx"
+    if not model_path.exists():
+        return None
+    try:
+        import onnxruntime as ort  # type: ignore
+
+        _SSD_SESS = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        return _SSD_SESS
+    except Exception:
+        return None
 
 
 class DriveMode(str, Enum):
@@ -68,6 +87,41 @@ def analyze_frame_for_follow_and_obstacle(frame_b64: str) -> VisionTrackResult:
 
     h, w = img.shape[:2]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+    # 1. Pretrained MobileNet-SSD ONNX person + obstacle detection
+    ssd = _get_ssd_session()
+    if ssd is not None:
+        try:
+            rgb_uint8 = cv2.cvtColor(cv2.resize(img, (300, 300)), cv2.COLOR_BGR2RGB)[None, ...]
+            boxes, classes, scores, num_det = ssd.run(None, {ssd.get_inputs()[0].name: rgb_uint8})
+            n_det = int(min(len(scores[0]), num_det[0]))
+            best_person = None
+            center_obstacle = False
+            for i in range(n_det):
+                sc = float(scores[0][i])
+                cls_id = int(classes[0][i])
+                if sc < 0.42:
+                    continue
+                ymin, xmin, ymax, xmax = [float(v) for v in boxes[0][i]]
+                area = max(0.0, (xmax - xmin) * (ymax - ymin))
+                cx = 0.5 * (xmin + xmax)
+                if cls_id == 1:  # COCO class 1 = person
+                    if best_person is None or area > best_person[1]:
+                        best_person = (cx, area)
+                elif 0.25 <= cx <= 0.75 and area >= 0.14:
+                    center_obstacle = True
+            if best_person is not None:
+                dx = (best_person[0] - 0.5) * 2.0
+                return VisionTrackResult(
+                    person_detected=True,
+                    person_dx=round(max(-1.0, min(1.0, dx)), 3),
+                    person_area=round(best_person[1], 4),
+                    cam_obstacle_center=center_obstacle,
+                )
+            if center_obstacle:
+                return VisionTrackResult(cam_obstacle_center=True)
+        except Exception:
+            pass
 
     # Check center region edge density as a lightweight camera obstacle/wall hint
     ch0, ch1 = int(h * 0.3), int(h * 0.75)

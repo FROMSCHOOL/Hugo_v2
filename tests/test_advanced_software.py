@@ -13,6 +13,7 @@ import numpy as np
 from hugo.drive.slam import OccupancyGridSLAM
 from hugo.identity.voice import extract_voice_signature_from_wav
 from hugo.sensors.biomarkers import (
+    SensorTimeSeriesML,
     analyze_facial_fever_flush,
     detect_cough_from_wav,
     estimate_stress_biomarkers,
@@ -83,6 +84,23 @@ class TestAdvancedSoftwareFeatures(unittest.TestCase):
         self.assertLessEqual(snap.rppg_bpm, 90.0)
         self.assertIn(snap.emotion, FER_LABELS)
         self.assertTrue(snap.model_loaded)
+
+    def test_sensor_1d_cnn_and_iforest_models(self) -> None:
+        ml = SensorTimeSeriesML()
+        rng = np.random.default_rng(7)
+        for i in range(32):
+            ecg = 1600.0 + 350.0 * math.sin(2.0 * math.pi * 1.2 * (i / 31.0)) + float(rng.normal(0, 35))
+            emg = 600.0 + float(rng.normal(0, 90))
+            mq = 450.0 + float(rng.normal(0, 40))
+            out = ml.push_and_predict(ecg, emg, mq)
+        self.assertTrue(out["models_loaded"])
+        self.assertEqual(out["sensor_ml_class"], "normal")
+        self.assertFalse(out["sensor_iforest_anomaly"])
+
+        for _ in range(32):
+            voc = ml.push_and_predict(1750.0, 800.0, 2600.0)
+        self.assertEqual(voc["sensor_ml_class"], "air_voc_alert")
+        self.assertTrue(voc["sensor_iforest_anomaly"])
 
 
 if __name__ == "__main__":

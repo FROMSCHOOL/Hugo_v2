@@ -50,4 +50,7 @@ arduino/build/
 *.hex
 *.elf
 
+# Large downloaded pretrained binaries (auto-fetched by hugo/sensors/model_registry.py)
+models/*.onnx
+models/*.pth
 certs/

@@ -17,7 +17,9 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 FER_LABELS = ("neutral", "happy", "sad", "angry", "surprised", "pain_distress")
+_FERPLUS_TO_HUGO = ("neutral", "happy", "surprised", "sad", "angry", "pain_distress", "pain_distress", "pain_distress")
 _DEFAULT_FER_MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "hugo_fer.pt"
+_DEFAULT_FERPLUS_ONNX_PATH = Path(__file__).resolve().parents[2] / "models" / "emotion-ferplus-8.onnx"
 
 
 def _decode_bgr_frame(frame_b64: str) -> np.ndarray | None:
@@ -153,20 +155,31 @@ def _build_fer_cnn():
 
 
 class FacialExpressionClassifier:
-    """PyTorch CNN Facial Expression Recognition (FER) classifier."""
+    """Pretrained ONNX FER+ & PyTorch CNN Facial Expression Recognition (FER) classifier."""
 
     def __init__(self, model_path: Path | None = None) -> None:
         self._model_path = model_path or _DEFAULT_FER_MODEL_PATH
+        self._onnx_path = _DEFAULT_FERPLUS_ONNX_PATH
+        self._onnx_sess = None
         self._model = None
         self._device = "cpu"
         self._load_attempted = False
 
     def _ensure_loaded(self) -> bool:
-        if self._model is not None:
+        if self._onnx_sess is not None or self._model is not None:
             return True
         if self._load_attempted:
             return False
         self._load_attempted = True
+        if self._onnx_path.exists():
+            try:
+                import onnxruntime as ort  # type: ignore
+
+                self._onnx_sess = ort.InferenceSession(str(self._onnx_path), providers=["CPUExecutionProvider"])
+                logger.info("Loaded pretrained FER+ ONNX model from %s", self._onnx_path)
+                return True
+            except Exception as exc:
+                logger.warning("FER+ ONNX load failed (%s); trying PyTorch CNN.", exc)
         if not self._model_path.exists():
             return False
         try:
@@ -186,16 +199,25 @@ class FacialExpressionClassifier:
             return False
 
     def predict(self, patch_32: np.ndarray) -> tuple[str, float]:
-        if self._ensure_loaded() and self._model is not None:
-            import torch
+        if self._ensure_loaded():
+            if self._onnx_sess is not None:
+                patch_64 = cv2.resize(patch_32, (64, 64), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+                inp = patch_64[None, None, :, :]
+                logits = self._onnx_sess.run(None, {self._onnx_sess.get_inputs()[0].name: inp})[0][0]
+                exps = np.exp(logits - np.max(logits))
+                probs = exps / np.sum(exps)
+                idx = int(np.argmax(probs))
+                return _FERPLUS_TO_HUGO[idx], round(float(probs[idx]), 3)
+            if self._model is not None:
+                import torch
 
-            x = torch.from_numpy(patch_32.astype(np.float32) / 255.0).unsqueeze(0).unsqueeze(0).to(self._device)
-            with torch.no_grad():
-                logits = self._model(x)
-                probs = torch.softmax(logits, dim=-1)[0]
-                idx = int(torch.argmax(probs).item())
-                conf = float(probs[idx].item())
-            return FER_LABELS[idx], round(conf, 3)
+                x = torch.from_numpy(patch_32.astype(np.float32) / 255.0).unsqueeze(0).unsqueeze(0).to(self._device)
+                with torch.no_grad():
+                    logits = self._model(x)
+                    probs = torch.softmax(logits, dim=-1)[0]
+                    idx = int(torch.argmax(probs).item())
+                    conf = float(probs[idx].item())
+                return FER_LABELS[idx], round(conf, 3)
 
         # Lightweight deterministic fallback when weights aren't trained yet
         upper = float(np.mean(patch_32[:14, :]))
@@ -246,6 +268,6 @@ class RppgFerAnalyzer:
             rppg_confidence=bpm_conf,
             emotion=emo,
             emotion_confidence=emo_conf,
-            model_loaded=self.fer._model is not None,
+            model_loaded=(self.fer._onnx_sess is not None or self.fer._model is not None),
         )
         return self.last_snapshot
