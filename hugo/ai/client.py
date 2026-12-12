@@ -43,6 +43,8 @@ Follow these rules strictly:
   "show_rating": true or false,
   "results_summary": "concise findings or surfed answer summary",
   "training_or_care_steps": ["step 1", "step 2"],
+  "injured_region": "none | head | neck | chest | back | l_shoulder | r_shoulder | l_elbow | r_elbow | l_wrist | r_wrist | abdomen | l_knee | r_knee | l_ankle | r_ankle",
+  "injury_severity": "low | moderate | high",
   "medical_profile_update": {"age": "", "allergies": "", "medications": "", "conditions": "", "emergency_contact": ""}
 }"""
 
@@ -63,6 +65,8 @@ class AIResponse:
     show_rating: bool = False
     results_summary: str = ""
     training_or_care_steps: list[str] = field(default_factory=list)
+    injured_region: str = "none"
+    injury_severity: str = "low"
     medical_profile_update: dict[str, Any] = field(default_factory=dict)
     raw_response: str = ""
     reasoning_text: str = ""
@@ -137,6 +141,8 @@ def parse_ai_response(
         show_rating=bool(data.get("show_rating", default_show_rating)),
         results_summary=str(data.get("results_summary", "")).strip(),
         training_or_care_steps=steps,
+        injured_region=str(data.get("injured_region", "none") or "none").strip().lower(),
+        injury_severity=str(data.get("injury_severity", "low") or "low").strip().lower(),
         medical_profile_update=data.get("medical_profile_update") if isinstance(data.get("medical_profile_update"), dict) else {},
     )
 

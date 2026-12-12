@@ -220,17 +220,19 @@
         spokenCaption.classList.remove("hidden");
       }
       if (hudCard) {
+        const hasInjury = Boolean(msg.injured_region && msg.injured_region !== "none");
         const hasDistinctSummary = Boolean(cleanSummary && cleanSummary !== cleanSpoken);
-        const showHud = Boolean(cleanSummary) || msg.ui_status === "ALERT_CHECK" || msg.ui_status === "SURFING";
+        const showHud = hasInjury || Boolean(cleanSummary) || msg.ui_status === "ALERT_CHECK" || msg.ui_status === "SURFING";
         hudCard.classList.toggle("hidden", !showHud);
-        hudCard.classList.toggle("thermal", msg.ui_status === "ALERT_CHECK");
-        if (hudBadge) hudBadge.textContent = msg.ui_status === "ALERT_CHECK" ? "ANOMALY" : "ACTIVE";
+        hudCard.classList.toggle("thermal", msg.ui_status === "ALERT_CHECK" || hasInjury);
+        if (hudBadge) hudBadge.textContent = msg.ui_status === "ALERT_CHECK" ? "ANOMALY" : (hasInjury ? "INJURY LOC" : "ACTIVE");
         if (hudSymptoms) {
           hudSymptoms.textContent = hasDistinctSummary ? cleanSummary : "Biometric telemetry & comfort scan active.";
         }
         if (window.HugoBiometricRig) {
           const hasSteps = Array.isArray(msg.training_or_care_steps) && msg.training_or_care_steps.length > 0;
           window.HugoBiometricRig.setMode(hasSteps ? "TRAIN" : (msg.ui_status === "SURFING" ? "ROTATE" : "SCAN"), msg.ui_status);
+          window.HugoBiometricRig.setInjury(msg.injured_region || "none", msg.injury_severity || "moderate");
         }
         drawHudTrend();
       }

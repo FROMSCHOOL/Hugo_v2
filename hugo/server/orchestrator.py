@@ -39,6 +39,32 @@ logger = logging.getLogger(__name__)
 TabletBroadcaster = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+def _infer_injured_region(text: str) -> str:
+    t = (text or "").lower()
+    side = "l_" if "left" in t else ("r_" if "right" in t else "r_")
+    if any(k in t for k in ("head", "migraine", "headache", "temple", "forehead")):
+        return "head"
+    if "neck" in t or "throat" in t:
+        return "neck"
+    if "chest" in t or "heart" in t or "rib" in t:
+        return "chest"
+    if "stomach" in t or "abdomen" in t or "belly" in t:
+        return "abdomen"
+    if "back" in t or "spine" in t or "lumbar" in t:
+        return "back"
+    if "shoulder" in t:
+        return f"{side}shoulder"
+    if "elbow" in t or "arm" in t:
+        return f"{side}elbow"
+    if "wrist" in t or "hand" in t or "finger" in t:
+        return f"{side}wrist"
+    if "knee" in t or "leg" in t:
+        return f"{side}knee"
+    if "ankle" in t or "foot" in t or "toe" in t:
+        return f"{side}ankle"
+    return "none"
+
+
 class HugoOrchestrator:
     """Coordinates all Hugo subsystems on the laptop server."""
 
@@ -604,6 +630,10 @@ class HugoOrchestrator:
             user.medical_profile = self.store.update_user_medical_profile(
                 user.person_id, ai_resp.medical_profile_update
             )
+        if not ai_resp.injured_region or ai_resp.injured_region == "none":
+            inferred = _infer_injured_region(decision.prompt_text)
+            if inferred != "none":
+                ai_resp.injured_region = inferred
 
         if ctx.pain_rating is not None or ai_resp.training_or_care_steps or ai_resp.results_summary:
             self.store.save_care_dataset_entry(
@@ -746,6 +776,8 @@ class HugoOrchestrator:
                                 "show_rating": ai_response.show_rating,
                                 "results_summary": ai_response.results_summary,
                                 "training_or_care_steps": ai_response.training_or_care_steps,
+                                "injured_region": ai_response.injured_region,
+                                "injury_severity": ai_response.injury_severity,
                             }
                         )
                 else:

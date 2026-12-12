@@ -10,12 +10,36 @@
   const state = {
     mode: "AUTO", // AUTO | SCAN | ROTATE | CALIBRATE | TRAIN
     statusText: "SYSTEM OK",
+    injuredRegion: "none",
+    injurySeverity: "low",
+  };
+
+  const REGION_JOINTS = {
+    head: ["head"],
+    neck: ["neck"],
+    chest: ["chest"],
+    abdomen: ["chest", "pelvis"],
+    back: ["chest", "pelvis"],
+    l_shoulder: ["lShl"],
+    r_shoulder: ["rShl"],
+    l_elbow: ["lElb"],
+    r_elbow: ["rElb"],
+    l_wrist: ["lWrs"],
+    r_wrist: ["rWrs"],
+    l_knee: ["lKnee"],
+    r_knee: ["rKnee"],
+    l_ankle: ["lAnk"],
+    r_ankle: ["rAnk"],
   };
 
   window.HugoBiometricRig = {
     setMode(mode, statusText) {
       state.mode = String(mode || "AUTO").toUpperCase();
       if (statusText) state.statusText = String(statusText).toUpperCase();
+    },
+    setInjury(region, severity) {
+      state.injuredRegion = String(region || "none").toLowerCase();
+      state.injurySeverity = String(severity || "moderate").toLowerCase();
     },
   };
 
@@ -222,6 +246,31 @@
       ctx.beginPath();
       ctx.arc(proj[k].x, proj[k].y, 2.2, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 3D Anatomical Injury & Inflammation Localization overlay
+    const injKeys = REGION_JOINTS[state.injuredRegion];
+    if (injKeys && injKeys.length > 0) {
+      const pulse = 0.55 + 0.45 * Math.sin(t * 6.5);
+      const injColor = state.injurySeverity === "high" ? "#ef4444" : "#f59e0b";
+      injKeys.forEach((jk) => {
+        const pt = proj[jk];
+        if (!pt) return;
+        const g = ctx.createRadialGradient(pt.x, pt.y, 1, pt.x, pt.y, 18 + pulse * 8);
+        g.addColorStop(0, injColor);
+        g.addColorStop(1, "rgba(239, 68, 68, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 18 + pulse * 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = injColor;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 9 + pulse * 4, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+      footerLabel = `LOC: ${state.injuredRegion.toUpperCase()}`;
     }
     ctx.restore();
 
