@@ -516,7 +516,7 @@ class HugoOrchestrator:
         post_ui_status: str,
         ai_response: AIResponse | None = None,
     ) -> None:
-        chunks = split_sentences(spoken_text) or [spoken_text]
+        chunks = [spoken_text] if len(spoken_text) <= 240 else (split_sentences(spoken_text) or [spoken_text])
         total_chunks = len(chunks)
         t_start = time.time()
 

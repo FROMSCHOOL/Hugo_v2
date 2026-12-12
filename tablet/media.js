@@ -355,8 +355,11 @@
 
   function resumeRecognitionAfterSpeech() {
     setTimeout(() => {
+      vadRecording = false;
+      vadChunks = [];
+      vadPreRoll = [];
       isSpeaking = false;
-    }, 280);
+    }, 500);
   }
 
   function clearLipSyncTimers() {
