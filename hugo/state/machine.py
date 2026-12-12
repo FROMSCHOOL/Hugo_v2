@@ -201,10 +201,18 @@ class CareStateMachine:
         confirm_button = bool(payload.get("confirm_exit_gate", False))
 
         if event.event_type == EventType.TABLET_INPUT:
+            parsed_pain: int | None = None
             if "pain_rating" in payload and payload["pain_rating"] is not None:
-                self.context.pain_rating = int(payload["pain_rating"])
+                try:
+                    parsed_pain = max(1, min(10, int(payload["pain_rating"])))
+                    self.context.pain_rating = parsed_pain
+                except (ValueError, TypeError):
+                    parsed_pain = None
             if "satisfaction_rating" in payload and payload["satisfaction_rating"] is not None:
-                self.context.satisfaction_rating = int(payload["satisfaction_rating"])
+                try:
+                    self.context.satisfaction_rating = max(1, min(5, int(payload["satisfaction_rating"])))
+                except (ValueError, TypeError):
+                    pass
             if payload.get("select_person_id"):
                 match = self._identity.identify(person_id=str(payload["select_person_id"]))
                 if match.matched and match.profile is not None:
@@ -217,8 +225,8 @@ class CareStateMachine:
                         eye_expression=EyeExpression.HAPPY,
                         prompt_text=f"Hello Hugo, it is {match.profile.name}. I just selected my profile.",
                     )
-            if "pain_rating" in payload and payload["pain_rating"] is not None and not utterance and not confirm_button:
-                rating = int(payload["pain_rating"])
+            if parsed_pain is not None and not utterance and not confirm_button:
+                rating = parsed_pain
                 self.context.care_mode = CareMode.TRIAGE_AND_COMFORT
                 self.context.ui_state = UIState.THINKING
                 self.context.eye_expression = EyeExpression.CARING if rating < 7 else EyeExpression.ALERT

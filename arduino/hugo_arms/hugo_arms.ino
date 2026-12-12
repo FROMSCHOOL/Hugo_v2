@@ -266,7 +266,7 @@ void loop() {
         handleCommand(rxLine);
         rxLine = "";
       }
-    } else {
+    } else if (rxLine.length() < 96) {
       rxLine += c;
     }
   }

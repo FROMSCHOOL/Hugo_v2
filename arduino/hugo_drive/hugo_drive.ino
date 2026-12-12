@@ -110,7 +110,7 @@ void loop() {
         handleDriveLine(rxLine);
         rxLine = "";
       }
-    } else {
+    } else if (rxLine.length() < 96) {
       rxLine += c;
     }
   }

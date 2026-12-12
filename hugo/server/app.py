@@ -74,6 +74,23 @@ class SimulateIn(BaseModel):
     value: Any = None
 
 
+def _parse_ws_json(raw_msg: str) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(raw_msg)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _safe_b64decode(val: Any) -> bytes:
+    if not isinstance(val, str) or not val:
+        return b""
+    try:
+        return base64.b64decode(val, validate=True)
+    except Exception:
+        return b""
+
+
 def _register_tablet_ws(
     application: FastAPI,
     orchestrator: HugoOrchestrator,
@@ -104,13 +121,17 @@ def _register_tablet_ws(
         try:
             while True:
                 raw_msg = await ws.receive_text()
-                data = json.loads(raw_msg)
+                data = _parse_ws_json(raw_msg)
+                if data is None:
+                    continue
                 msg_type = str(data.get("type", "")).lower()
 
                 if msg_type in ("interrupt", "barge_in"):
                     await orchestrator.interrupt_speech()
 
                 elif msg_type == "camera_frame":
+                    if orchestrator.bus.pending_count > 3:
+                        continue
                     ev = normalize_event(
                         EventType.CAMERA_FRAME,
                         source="tablet_camera",
@@ -119,8 +140,9 @@ def _register_tablet_ws(
                     await orchestrator.bus.publish(ev)
 
                 elif msg_type == "audio_chunk":
-                    pcm_b64 = data.get("pcm16_b64", "")
-                    pcm_bytes = base64.b64decode(pcm_b64) if pcm_b64 else b""
+                    pcm_bytes = _safe_b64decode(data.get("pcm16_b64", ""))
+                    if not pcm_bytes and not data.get("transcript"):
+                        continue
                     ev = normalize_event(
                         EventType.AUDIO_DISTRESS if data.get("distress_hint") else EventType.USER_SPEECH,
                         source="tablet_mic",
@@ -133,8 +155,9 @@ def _register_tablet_ws(
                     await orchestrator.bus.publish(ev)
 
                 elif msg_type == "user_audio":
-                    wav_b64 = data.get("audio_wav_b64", "")
-                    wav_bytes = base64.b64decode(wav_b64) if wav_b64 else b""
+                    wav_bytes = _safe_b64decode(data.get("audio_wav_b64", ""))
+                    if not wav_bytes:
+                        continue
                     transcript = await asyncio.to_thread(stt_engine.transcribe_wav, wav_bytes)
                     await ws.send_text(json.dumps({"type": "stt_transcript", "text": transcript}))
                     if transcript:
@@ -276,12 +299,15 @@ def _register_core_apis(
 
     @application.post("/api/event")
     async def post_event(body: EventIn):
-        ev = normalize_event(
-            body.event_type,
-            source=body.source,
-            payload=body.payload,
-            high_pain_threshold=cfg.high_pain_threshold,
-        )
+        try:
+            ev = normalize_event(
+                body.event_type,
+                source=body.source,
+                payload=body.payload,
+                high_pain_threshold=cfg.high_pain_threshold,
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         await orchestrator.bus.publish(ev)
         return {"queued": True, "event_id": ev.event_id, "event_type": ev.event_type.value}
 
@@ -381,11 +407,14 @@ def _register_admin_routes(
     async def admin_drive(body: dict[str, Any]):
         mode = body.get("mode")
         cmd = body.get("cmd")
-        speed = int(body.get("speed", 160))
-        if mode:
-            orchestrator.drive.set_mode(str(mode))
-        if cmd:
-            orchestrator.drive.set_manual(str(cmd), speed=speed)
+        try:
+            speed = int(body.get("speed", 160))
+            if mode:
+                orchestrator.drive.set_mode(str(mode))
+            if cmd:
+                orchestrator.drive.set_manual(str(cmd), speed=speed)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         snap = orchestrator.drive.snapshot()
         await orchestrator._push_admin({"type": "drive_state", "drive": snap})
         return {"ok": True, "drive": snap}
@@ -393,27 +422,32 @@ def _register_admin_routes(
     @app.post("/api/admin/simulate", dependencies=[Depends(_require_admin_auth)])
     async def admin_simulate(body: SimulateIn):
         act = body.action.lower().strip()
-        if act == "proximity":
-            dist = float(body.value if body.value is not None else 55.0)
-            ev = normalize_event(EventType.PROXIMITY_DETECTED, source="admin_sim", payload={"distance_cm": dist})
-            await orchestrator.bus.publish(ev)
-        elif act == "distress":
-            ev = normalize_event(EventType.AUDIO_DISTRESS, source="admin_sim", payload={"transcript": str(body.value or "Ow!")})
-            await orchestrator.bus.publish(ev)
-        elif act == "sensor_tick":
-            readings = body.value if isinstance(body.value, dict) else {"temp_c": 24.0, "humidity_pct": 52.0}
-            ev = normalize_event(EventType.SCHEDULED_TICK, source="admin_sim", payload={"readings": readings})
-            await orchestrator.bus.publish(ev)
-        elif act == "arm":
-            await orchestrator.arduino.send_arm_gesture(str(body.value or "REST"))
-        elif act == "eye":
-            await orchestrator.arduino.send_led_state(str(body.value or "IDLE"), 0.0)
-        elif act == "user_text":
-            ev = normalize_event(EventType.USER_SPEECH, source="admin_console", payload={"text": str(body.value or "")})
-            await orchestrator.bus.publish(ev)
-        elif act == "exit_confirm":
-            ev = normalize_event(EventType.TABLET_INPUT, source="admin_console", payload={"confirm_exit_gate": True, "text": "I am satisfied with my care"})
-            await orchestrator.bus.publish(ev)
+        try:
+            if act == "proximity":
+                dist = float(body.value if body.value is not None else 55.0)
+                ev = normalize_event(EventType.PROXIMITY_DETECTED, source="admin_sim", payload={"distance_cm": dist})
+                await orchestrator.bus.publish(ev)
+            elif act == "distress":
+                ev = normalize_event(EventType.AUDIO_DISTRESS, source="admin_sim", payload={"transcript": str(body.value or "Ow!")})
+                await orchestrator.bus.publish(ev)
+            elif act == "sensor_tick":
+                readings = body.value if isinstance(body.value, dict) else {"temp_c": 24.0, "humidity_pct": 52.0}
+                ev = normalize_event(EventType.SCHEDULED_TICK, source="admin_sim", payload={"readings": readings})
+                await orchestrator.bus.publish(ev)
+            elif act == "arm":
+                await orchestrator.arduino.send_arm_gesture(str(body.value or "REST"))
+            elif act == "eye":
+                await orchestrator.arduino.send_led_state(str(body.value or "IDLE"), 0.0)
+            elif act == "user_text":
+                ev = normalize_event(EventType.USER_SPEECH, source="admin_console", payload={"text": str(body.value or "")})
+                await orchestrator.bus.publish(ev)
+            elif act == "exit_confirm":
+                ev = normalize_event(EventType.TABLET_INPUT, source="admin_console", payload={"confirm_exit_gate": True, "text": "I am satisfied with my care"})
+                await orchestrator.bus.publish(ev)
+            else:
+                raise ValueError(f"Unknown simulate action: {act}")
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"ok": True, "action": act}
 
     @app.websocket("/ws/admin")
@@ -431,7 +465,9 @@ def _register_admin_routes(
         try:
             while True:
                 raw_msg = await ws.receive_text()
-                data = json.loads(raw_msg)
+                data = _parse_ws_json(raw_msg)
+                if data is None:
+                    continue
                 msg_type = str(data.get("type", "")).lower()
                 if msg_type == "user_speech":
                     ev = normalize_event(
