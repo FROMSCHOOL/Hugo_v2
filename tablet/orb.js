@@ -11,7 +11,8 @@
   let w = window.innerWidth;
   let h = Math.min(420, Math.round(window.innerHeight * 0.55));
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Cap DPR at 1 so low-RAM (2GB) tablets avoid 4x GPU fill-rate overhead
+    const dpr = 1;
     w = canvas.clientWidth || window.innerWidth;
     h = canvas.clientHeight || Math.min(420, Math.round(window.innerHeight * 0.55));
     canvas.width = Math.max(1, Math.floor(w * dpr));
@@ -111,7 +112,13 @@
     ctx.restore();
   }
 
+  let lastRenderTs = 0;
   function render(ts) {
+    if (ts - lastRenderTs < 32) { // ~30fps cap for smooth 2GB-RAM tablet battery & thermals
+      requestAnimationFrame(render);
+      return;
+    }
+    lastRenderTs = ts;
     const t = ts * 0.001;
     state.smoothAmp += (state.vocalAmp - state.smoothAmp) * 0.22;
     ctx.clearRect(0, 0, w, h);

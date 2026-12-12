@@ -70,12 +70,34 @@ class WebSurfer:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
                 body = resp.json()
-            return (
+            text = (
                 body.get("choices", [{}])[0]
                 .get("message", {})
                 .get("content", "")
                 .strip()
             )
+            if text:
+                return text
         except Exception as exc:
             logger.warning("Web surfing lookup failed for %r: %s", query, exc)
-            return ""
+
+        # Fallback: live Google News RSS headlines so "today's news" always works
+        try:
+            import urllib.parse
+            import xml.etree.ElementTree as ET
+
+            rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(query)}&hl=en-US&gl=US&ceid=US:en"
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.get(rss_url)
+                if r.status_code == 200:
+                    root = ET.fromstring(r.text)
+                    titles = [
+                        item.findtext("title", "").strip()
+                        for item in root.findall(".//item")[:4]
+                        if item.findtext("title")
+                    ]
+                    if titles:
+                        return "Latest headlines: " + " | ".join(titles)
+        except Exception as exc:
+            logger.warning("RSS fallback failed for %r: %s", query, exc)
+        return ""

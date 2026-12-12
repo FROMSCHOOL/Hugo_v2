@@ -6,12 +6,21 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from hugo.companion import detect_caregiver_call, parse_reminder_request
 from hugo.config import HugoSettings
 from hugo.server.app import ConnectionManager, create_admin_app, create_tablet_app
 from hugo.server.orchestrator import HugoOrchestrator
 
 
 class TestProductReadiness(unittest.TestCase):
+    def test_caregiver_call_and_reminder_parsers(self) -> None:
+        self.assertTrue(detect_caregiver_call("Hugo please call my caregiver now"))
+        self.assertTrue(detect_caregiver_call("call mom"))
+        self.assertFalse(detect_caregiver_call("what is today's news"))
+
+        self.assertEqual(parse_reminder_request("remind me to drink water in 10 minutes"), ("drink water", 600))
+        self.assertEqual(parse_reminder_request("remind me take medicine in 30 seconds"), ("take medicine", 30))
+
     def test_metrics_care_dataset_and_admin_token_auth(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = HugoSettings(
@@ -44,6 +53,11 @@ class TestProductReadiness(unittest.TestCase):
                 ds = tc.get("/api/care-dataset").json()
                 self.assertEqual(len(ds["entries"]), 1)
                 self.assertEqual(ds["entries"][0]["user_name"], "Hiro")
+
+                cg = tc.post("/api/caregiver/alert", json={"reason": "need help"})
+                self.assertEqual(cg.status_code, 200)
+                self.assertTrue(cg.json()["ok"])
+                self.assertEqual(tc.get("/api/reminders").status_code, 200)
 
                 # Admin routes reject missing/wrong token when admin_token is set
                 self.assertEqual(ac.get("/api/admin/overview").status_code, 401)

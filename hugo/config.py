@@ -85,6 +85,8 @@ class HugoSettings:
     # Session Gate & Security
     satisfaction_phrase: str = "i am satisfied with my care"
     admin_token: str = ""
+    caregiver_webhook_url: str = ""
+    caregiver_name: str = "Primary Caregiver"
 
     extra: dict[str, str] = field(default_factory=dict)
 
@@ -122,4 +124,6 @@ class HugoSettings:
             tts_repetition_penalty=_get_float("HUGO_TTS_REPETITION_PENALTY", 1.2),
             lipsync_fps=_get_int("HUGO_LIPSYNC_FPS", 30),
             admin_token=os.environ.get("HUGO_ADMIN_TOKEN", ""),
+            caregiver_webhook_url=os.environ.get("HUGO_CAREGIVER_WEBHOOK_URL", ""),
+            caregiver_name=os.environ.get("HUGO_CAREGIVER_NAME", "Primary Caregiver"),
         )

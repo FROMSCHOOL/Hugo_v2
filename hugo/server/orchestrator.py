@@ -12,6 +12,13 @@ from typing import Any, Awaitable, Callable
 
 from hugo.ai.client import AIResponse, HackClubAIClient, build_context_messages
 from hugo.ai.surfing import WebSurfer
+from hugo.companion import (
+    CaregiverNotifier,
+    ReminderItem,
+    ReminderScheduler,
+    detect_caregiver_call,
+    parse_reminder_request,
+)
 from hugo.config import HugoSettings
 from hugo.db.store import ProfileStore, SessionRecord
 from hugo.drive import DriveController, analyze_frame_for_follow_and_obstacle
@@ -98,6 +105,11 @@ class HugoOrchestrator:
         self.stt_ready = False
         self.started_at = time.time()
         self.drive = DriveController()
+        self.caregiver = CaregiverNotifier(
+            webhook_url=self.settings.caregiver_webhook_url,
+            caregiver_name=self.settings.caregiver_name,
+        )
+        self.reminders = ReminderScheduler(on_due=self._on_reminder_due)
 
         self.bus.subscribe(self.process_event)
 
@@ -135,9 +147,19 @@ class HugoOrchestrator:
         await self.interrupt_speech()
         await self.sensor_loop.stop()
         await self.arduino.stop()
+        self.reminders.cancel_all()
         await self.bus.stop()
         await self.ai_client.aclose()
         self.store.close()
+
+    async def _on_reminder_due(self, item: ReminderItem) -> None:
+        await self._push_admin({"type": "admin_event", "event": "REMINDER_DUE", "payload": {"task": item.task, "user": item.user_name}})
+        await self._speak_and_sync(
+            spoken_text=f"[chuckle] Friendly reminder, {item.user_name}: it is time to {item.task}.",
+            eye_expression="caring",
+            ui_status=UIState.SPEAKING.value,
+            post_ui_status=UIState.LISTENING.value,
+        )
 
     async def interrupt_speech(self) -> bool:
         """Cancel any active speech/lip-sync task for immediate barge-in."""
@@ -265,6 +287,35 @@ class HugoOrchestrator:
                     self.drive.set_mode("STOPPED")
                 elif any(p in spoken_lower for p in ("avoid obstacle", "roam", "patrol")):
                     self.drive.set_mode("OBSTACLE_AVOID")
+
+                if detect_caregiver_call(spoken_lower):
+                    uname = self.state_machine.context.active_user.name if self.state_machine.context.active_user else "User"
+                    alert = await self.caregiver.trigger(user_name=uname, reason=spoken_lower, severity="critical")
+                    await self._push_admin({
+                        "type": "admin_event",
+                        "event": "CAREGIVER_ALERT",
+                        "payload": {"alert_id": alert.alert_id, "user": uname, "reason": spoken_lower, "webhook_sent": alert.webhook_sent},
+                    })
+                    await self._speak_and_sync(
+                        spoken_text=f"[gasp] I am alerting {self.settings.caregiver_name} right now, {uname}. Stay calm, I am right here.",
+                        eye_expression="alert",
+                        ui_status=UIState.ALERT_CHECK.value,
+                        post_ui_status=UIState.LISTENING.value,
+                    )
+                    return
+
+                rem = parse_reminder_request(spoken_lower)
+                if rem is not None:
+                    task_txt, delay_s = rem
+                    uname = self.state_machine.context.active_user.name if self.state_machine.context.active_user else "friend"
+                    self.reminders.schedule(task=task_txt, delay_seconds=delay_s, user_name=uname)
+                    await self._speak_and_sync(
+                        spoken_text=f"[chuckle] Got it, {uname}. I will remind you to {task_txt}.",
+                        eye_expression="happy",
+                        ui_status=UIState.SPEAKING.value,
+                        post_ui_status=UIState.LISTENING.value,
+                    )
+                    return
         elif event.event_type == EventType.SCHEDULED_TICK:
             readings = event.payload.get("readings", {})
             if isinstance(readings, dict) and ("left_cm" in readings or "right_cm" in readings):

@@ -234,6 +234,31 @@ def _register_core_apis(
     async def list_care_dataset(limit: int = 50):
         return {"entries": orchestrator.store.list_care_dataset(limit=max(1, min(200, limit)))}
 
+    @application.post("/api/caregiver/alert")
+    async def trigger_caregiver_alert(body: dict[str, Any] | None = None):
+        b = body or {}
+        ctx = orchestrator.state_machine.context
+        alert = await orchestrator.caregiver.trigger(
+            user_name=str(b.get("user_name") or (ctx.active_user.name if ctx.active_user else "User")),
+            reason=str(b.get("reason") or "Manual caregiver alert"),
+            severity=str(b.get("severity") or "high"),
+        )
+        await orchestrator._push_admin({
+            "type": "admin_event",
+            "event": "CAREGIVER_ALERT",
+            "payload": {"alert_id": alert.alert_id, "user": alert.user_name, "reason": alert.reason, "webhook_sent": alert.webhook_sent},
+        })
+        return {"ok": True, "alert_id": alert.alert_id, "webhook_sent": alert.webhook_sent}
+
+    @application.get("/api/reminders")
+    async def list_reminders():
+        return {
+            "reminders": [
+                {"id": r.reminder_id, "task": r.task, "user": r.user_name, "due_at": r.due_at, "fired": r.fired}
+                for r in orchestrator.reminders.items
+            ]
+        }
+
     @application.get("/api/metrics")
     async def api_metrics():
         ctx = orchestrator.state_machine.context
