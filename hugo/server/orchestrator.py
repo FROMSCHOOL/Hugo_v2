@@ -26,6 +26,7 @@ from hugo.events.bus import AsyncEventBus
 from hugo.events.models import HugoEvent, EventType
 from hugo.identity.recognizer import IdentityService
 from hugo.identity.vision import extract_face_embedding_from_b64
+from hugo.sensors.biomarkers import analyze_facial_fever_flush, estimate_stress_biomarkers
 from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading
 from hugo.serial_bridge.bridge import ArduinoSerialBridge
 from hugo.server.log_buffer import get_live_log_buffer
@@ -131,6 +132,8 @@ class HugoOrchestrator:
         self.stt_ready = False
         self.started_at = time.time()
         self._latest_face_embedding: list[float] | None = None
+        self._latest_cough_detected: bool = False
+        self._latest_fever_flush: tuple[float, bool] = (0.0, False)
         self.drive = DriveController()
         self.monitoring_schedule = MonitoringSchedule()
         self.caregiver = CaregiverNotifier(
@@ -228,6 +231,11 @@ class HugoOrchestrator:
         reading["arm_pose"] = self.arduino.latest_pose
         reading["drive"] = self.drive.snapshot()
         reading["monitoring_schedule"] = self.monitoring_schedule.to_dict()
+        bio = estimate_stress_biomarkers(reading)
+        bio.cough_detected = self._latest_cough_detected
+        bio.fever_flush_score = self._latest_fever_flush[0]
+        bio.fever_screen_flag = self._latest_fever_flush[1]
+        reading["biomarkers"] = bio.to_dict()
         return reading
 
     def get_admin_snapshot(self) -> dict[str, Any]:
@@ -292,6 +300,7 @@ class HugoOrchestrator:
             frame_b64 = str(event.payload.get("frame_b64", ""))
             track = await asyncio.to_thread(analyze_frame_for_follow_and_obstacle, frame_b64)
             self.drive.update_vision(track)
+            self._latest_fever_flush = await asyncio.to_thread(analyze_facial_fever_flush, frame_b64)
             emb = await asyncio.to_thread(extract_face_embedding_from_b64, frame_b64)
             if emb is not None:
                 self._latest_face_embedding = emb
@@ -316,6 +325,8 @@ class HugoOrchestrator:
                 and "face_embedding" not in event.payload
             ):
                 event.payload["face_embedding"] = self._latest_face_embedding
+            if event.event_type == EventType.USER_SPEECH and "cough_detected" in event.payload:
+                self._latest_cough_detected = bool(event.payload["cough_detected"])
             if event.event_type == EventType.USER_SPEECH:
                 spoken_lower = str(event.payload.get("text", "")).lower()
                 if any(p in spoken_lower for p in ("follow me", "come with me", "stay with me")):

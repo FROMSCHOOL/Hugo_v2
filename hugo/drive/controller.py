@@ -11,6 +11,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from hugo.drive.slam import OccupancyGridSLAM
+
 
 class DriveMode(str, Enum):
     STOPPED = "STOPPED"
@@ -130,6 +132,7 @@ class DriveController:
         self.last_vision_ts: float = 0.0
         self.last_sensor_ts: float = 0.0
         self.last_command: DriveCommand = DriveCommand(cmd="STOP", speed=0, reason="init")
+        self.slam: OccupancyGridSLAM = OccupancyGridSLAM()
 
     def set_mode(self, mode: str) -> DriveMode:
         normalized = mode.strip().upper()
@@ -209,6 +212,13 @@ class DriveController:
             cmd = DriveCommand("STOP", 0, "unknown_mode")
 
         self.last_command = cmd
+        self.slam.step(
+            cmd=cmd.cmd,
+            speed=cmd.speed,
+            left_cm=self.left_cm,
+            right_cm=self.right_cm,
+            cam_obstacle_center=self.vision.cam_obstacle_center,
+        )
         return cmd
 
     def snapshot(self) -> dict[str, Any]:
@@ -224,4 +234,5 @@ class DriveController:
             "person_dx": self.vision.person_dx,
             "person_area": self.vision.person_area,
             "cam_obstacle_center": self.vision.cam_obstacle_center,
+            "slam": self.slam.snapshot(),
         }

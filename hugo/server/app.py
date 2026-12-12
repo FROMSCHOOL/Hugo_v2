@@ -21,6 +21,8 @@ from pydantic import BaseModel
 
 from hugo.config import HugoSettings
 from hugo.events.models import EventType, normalize_event
+from hugo.identity.voice import extract_voice_signature_from_wav
+from hugo.sensors.biomarkers import detect_cough_from_wav
 from hugo.server.orchestrator import HugoOrchestrator
 from hugo.stt import OfflineSTTEngine
 
@@ -161,16 +163,20 @@ def _register_tablet_ws(
                     wav_bytes = _safe_b64decode(data.get("audio_wav_b64", ""))
                     if not wav_bytes:
                         continue
+                    voice_sig = await asyncio.to_thread(extract_voice_signature_from_wav, wav_bytes)
+                    cough_hit = await asyncio.to_thread(detect_cough_from_wav, wav_bytes)
                     transcript = await asyncio.to_thread(stt_engine.transcribe_wav, wav_bytes)
-                    await ws.send_text(json.dumps({"type": "stt_transcript", "text": transcript}))
-                    if transcript:
+                    await ws.send_text(json.dumps({"type": "stt_transcript", "text": transcript, "cough_detected": cough_hit}))
+                    if transcript or cough_hit:
                         ev = normalize_event(
                             EventType.USER_SPEECH,
                             source="tablet_mic_offline",
                             payload={
-                                "text": transcript,
+                                "text": transcript or "[cough] I just coughed.",
                                 "person_id": data.get("person_id"),
                                 "name": data.get("name"),
+                                "voice_signature": voice_sig,
+                                "cough_detected": cough_hit,
                             },
                         )
                         await orchestrator.bus.publish(ev)
@@ -323,6 +329,14 @@ def _register_core_apis(
             "drive": orchestrator.drive.snapshot(),
             "tablet_clients": tablet_manager.count,
         }
+
+    @application.get("/api/drive/slam")
+    async def api_drive_slam():
+        return {"slam": orchestrator.drive.slam.snapshot(), "grid": orchestrator.drive.slam.grid}
+
+    @application.get("/api/biomarkers")
+    async def api_biomarkers():
+        return orchestrator.get_telemetry_snapshot().get("biomarkers", {})
 
     @application.post("/api/event")
     async def post_event(body: EventIn):
