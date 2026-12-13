@@ -227,7 +227,13 @@
         hudCard.classList.toggle("thermal", msg.ui_status === "ALERT_CHECK" || hasInjury);
         if (hudBadge) hudBadge.textContent = msg.ui_status === "ALERT_CHECK" ? "ANOMALY" : (hasInjury ? "INJURY LOC" : "ACTIVE");
         if (hudSymptoms) {
-          hudSymptoms.textContent = hasDistinctSummary ? cleanSummary : "Biometric telemetry & comfort scan active.";
+          const baseTxt = hasDistinctSummary ? cleanSummary : "Biometric telemetry & comfort scan active.";
+          const bio = msg.telemetry && msg.telemetry.biomarkers;
+          const fer = msg.telemetry && msg.telemetry.rppg_fer;
+          const extras = [];
+          if (bio && bio.stress_index != null) extras.push(`Stress: ${bio.stress_index}`);
+          if (fer && fer.emotion) extras.push(`Mood: ${fer.emotion}`);
+          hudSymptoms.textContent = extras.length ? `${baseTxt} (${extras.join(" · ")})` : baseTxt;
         }
         if (window.HugoBiometricRig) {
           const hasSteps = Array.isArray(msg.training_or_care_steps) && msg.training_or_care_steps.length > 0;

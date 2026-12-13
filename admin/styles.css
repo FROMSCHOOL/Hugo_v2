@@ -283,7 +283,7 @@ body {
   border-color: var(--border);
 }
 
-.tab-panel { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.tab-panel { display: none; flex: 1; min-height: 0; flex-direction: column; overflow-y: auto; }
 .tab-panel.active { display: flex; }
 
 .terminal, .mini-term {
