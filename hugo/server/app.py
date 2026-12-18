@@ -167,12 +167,12 @@ def _register_tablet_ws(
                     cough_hit = await asyncio.to_thread(detect_cough_from_wav, wav_bytes)
                     transcript = await asyncio.to_thread(stt_engine.transcribe_wav, wav_bytes)
                     await ws.send_text(json.dumps({"type": "stt_transcript", "text": transcript, "cough_detected": cough_hit}))
-                    if transcript or cough_hit:
+                    if transcript:
                         ev = normalize_event(
                             EventType.USER_SPEECH,
                             source="tablet_mic_offline",
                             payload={
-                                "text": transcript or "[cough] I just coughed.",
+                                "text": transcript,
                                 "person_id": data.get("person_id"),
                                 "name": data.get("name"),
                                 "voice_signature": voice_sig,

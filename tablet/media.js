@@ -153,6 +153,8 @@
   // --- 100% Offline Speech Recognition (Web Audio VAD -> 16kHz WAV -> faster-whisper) ---
   let shouldListen = false;
   let isSpeaking = false;
+  let isAwaitingReply = false;
+  let awaitingReplyTimer = null;
   let vadProcessor = null;
   let vadSource = null;
   let vadZeroGain = null;
@@ -235,6 +237,23 @@
     return btoa(bin);
   }
 
+  function setAwaitingReply(flag) {
+    isAwaitingReply = Boolean(flag);
+    if (awaitingReplyTimer) {
+      clearTimeout(awaitingReplyTimer);
+      awaitingReplyTimer = null;
+    }
+    if (isAwaitingReply) {
+      vadRecording = false;
+      vadChunks = [];
+      vadPreRoll = [];
+      awaitingReplyTimer = setTimeout(() => {
+        isAwaitingReply = false;
+        awaitingReplyTimer = null;
+      }, 25000);
+    }
+  }
+
   function flushVadUtterance() {
     if (!vadRecording) return;
     vadRecording = false;
@@ -250,6 +269,7 @@
     if (listenCallbacks.onInterim) listenCallbacks.onInterim("Transcribing…");
     const rate = audioCtx ? audioCtx.sampleRate : 48000;
     const wavB64 = encodeWav16k(chunks, rate);
+    setAwaitingReply(true);
     sendJson({ type: "user_audio", audio_wav_b64: wavB64 });
   }
 
@@ -265,7 +285,7 @@
 
     const maxPreRollChunks = 6; // ~250ms pre-roll
     vadProcessor.onaudioprocess = (evt) => {
-      if (!shouldListen || isSpeaking) {
+      if (!shouldListen || isSpeaking || isAwaitingReply) {
         vadRecording = false;
         vadChunks = [];
         return;
@@ -351,6 +371,7 @@
   }
 
   function pauseRecognitionForSpeech() {
+    setAwaitingReply(false);
     isSpeaking = true;
     vadRecording = false;
     vadChunks = [];
@@ -363,6 +384,7 @@
       vadChunks = [];
       vadPreRoll = [];
       isSpeaking = false;
+      setAwaitingReply(false);
     }, 250);
   }
 
@@ -503,6 +525,7 @@
     },
     isMuted: () => muted,
     isSpeakingNow: () => isSpeaking,
+    setAwaitingReply,
     startListening,
     stopListening,
     isListening: () => shouldListen,

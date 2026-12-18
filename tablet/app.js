@@ -212,8 +212,11 @@
     }
 
     if (msg.type === "stt_transcript") {
+      const txt = String(msg.text || "").trim();
+      if (!txt && window.HugoMedia && window.HugoMedia.setAwaitingReply) {
+        window.HugoMedia.setAwaitingReply(false);
+      }
       if (liveInterim) {
-        const txt = String(msg.text || "").trim();
         liveInterim.textContent = txt ? `You: "${txt}"` : "";
         liveInterim.classList.toggle("hidden", !txt);
       }
@@ -347,6 +350,9 @@
     }
 
     if (msg.type === "session_closed") {
+      if (window.HugoMedia && window.HugoMedia.setAwaitingReply) {
+        window.HugoMedia.setAwaitingReply(false);
+      }
       setUIStatus(window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
       setSessionActive(false);
       if (lollipopCard) lollipopCard.classList.add("hidden");
