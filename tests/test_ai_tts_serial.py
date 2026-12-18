@@ -102,6 +102,18 @@ class TestSerialBridgeAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sensor_loop.latest_reading.temp_c, 27.4)
         self.assertEqual(sensor_loop.latest_reading.humidity_pct, 64.0)
 
+        await bridge.handle_incoming_line("1,0,26.4,54.0,312")
+        self.assertEqual(sensor_loop.latest_reading.ecg_raw, 1.0)
+        self.assertEqual(sensor_loop.latest_reading.ecg_leads_off, False)
+        self.assertEqual(sensor_loop.latest_reading.temp_c, 26.4)
+        self.assertEqual(sensor_loop.latest_reading.humidity_pct, 54.0)
+        self.assertEqual(sensor_loop.latest_reading.mq135_raw, 312.0)
+
+        await bridge.handle_incoming_line("0,1,27.1,55.2,400")
+        self.assertEqual(sensor_loop.latest_reading.ecg_raw, 0.0)
+        self.assertEqual(sensor_loop.latest_reading.ecg_leads_off, True)
+        self.assertEqual(sensor_loop.latest_reading.mq135_raw, 400.0)
+
         await bridge.handle_incoming_line("POSE:OFFER_LOLLIPOP")
         self.assertEqual(bridge.latest_pose, "OFFER_LOLLIPOP")
 

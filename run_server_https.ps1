@@ -11,7 +11,7 @@ if (-not (Test-Path "data\cert.pem") -or -not (Test-Path "data\key.pem")) {
     & $Python scripts\gen_dev_cert.py
 }
 
-$env:HUGO_MOCK_SERIAL = "true"
+if (-not $env:HUGO_MOCK_SERIAL) { $env:HUGO_MOCK_SERIAL = "false" }
 & $Python -m uvicorn hugo.server.app:create_app --factory --host 0.0.0.0 --port 8000 --ssl-keyfile data\key.pem --ssl-certfile data\cert.pem
 # Start Hugo Central Brain over HTTPS so a Wi-Fi tablet gets full Camera & Mic access
 $ErrorActionPreference = "Stop"
