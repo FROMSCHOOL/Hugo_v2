@@ -164,6 +164,9 @@ class HugoOrchestrator:
 
     async def _preload_tts_task(self) -> None:
         ok = await asyncio.to_thread(self.tts.preload)
+        if ok:
+            # Warm CUDA kernels during startup so the first user turn is fast
+            await asyncio.to_thread(self.tts.synthesize, "Ready.")
         self.tts_ready = ok
         await self._push_admin({"type": "admin_event", "event": "TTS_READY", "tts_ready": ok})
 
@@ -682,6 +685,17 @@ class HugoOrchestrator:
         else:
             arm_cmd = ai_resp.arm_gesture or "REST"
         await self.arduino.send_arm_gesture(arm_cmd)
+        # Immediately display text & cards on /tablet while Chatterbox-Turbo synthesizes audio
+        await self._push_tablet(
+            {
+                "type": "ui_state",
+                "ui_status": UIState.SPEAKING.value,
+                "eye_expression": ai_resp.eye_expression,
+                "active_user": user.name if user else None,
+                "prompt": ai_resp.spoken_text,
+                "offer_lollipop": ai_resp.offer_lollipop,
+            }
+        )
 
         await self._emit_trace({
             "kind": "AI_REASONING",
