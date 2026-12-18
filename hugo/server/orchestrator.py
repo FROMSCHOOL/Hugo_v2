@@ -26,7 +26,12 @@ from hugo.events.bus import AsyncEventBus
 from hugo.events.models import HugoEvent, EventType
 from hugo.identity.recognizer import IdentityService
 from hugo.identity.vision import extract_face_embedding_from_b64
-from hugo.sensors.biomarkers import SensorTimeSeriesML, analyze_facial_fever_flush, estimate_stress_biomarkers
+from hugo.sensors.biomarkers import (
+    SensorTimeSeriesML,
+    analyze_facial_fever_flush,
+    estimate_stress_biomarkers,
+    predict_respiratory_and_cough_risk,
+)
 from hugo.sensors.rppg_fer import RppgFerAnalyzer
 from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading, assess_safety_status
 from hugo.serial_bridge.bridge import ArduinoSerialBridge
@@ -349,6 +354,13 @@ class HugoOrchestrator:
                 float(reading.get("ecg_raw") or 1600.0),
                 float(reading.get("emg_raw") or 600.0),
                 float(reading.get("mq135_raw") or 450.0),
+            )
+        )
+        bio_dict.update(
+            predict_respiratory_and_cough_risk(
+                reading,
+                cough_detected=self._latest_cough_detected,
+                fever_screen_flag=self._latest_fever_flush[1],
             )
         )
         reading["biomarkers"] = bio_dict

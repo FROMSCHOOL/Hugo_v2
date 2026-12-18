@@ -265,6 +265,7 @@
           const fer = msg.telemetry && msg.telemetry.rppg_fer;
           const extras = [];
           if (bio && bio.stress_index != null) extras.push(`Stress: ${bio.stress_index}`);
+          if (bio && bio.cough_risk_level) extras.push(`Cough Risk: ${bio.cough_risk_level} (${Math.round(bio.cough_risk_score || 0)}%)`);
           if (fer && fer.emotion) extras.push(`Mood: ${fer.emotion}`);
           hudSymptoms.textContent = extras.length ? `${baseTxt} (${extras.join(" · ")})` : baseTxt;
         }

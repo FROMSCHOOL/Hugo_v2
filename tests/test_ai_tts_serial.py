@@ -125,6 +125,16 @@ class TestSerialBridgeAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(assess_safety_status({"temp_c": 26.5, "mq135_raw": 480.0})["level"], "CAUTION")
         self.assertEqual(assess_safety_status({"temp_c": 39.0, "mq135_raw": 700.0})["level"], "HARMFUL")
 
+        from hugo.sensors.biomarkers import predict_respiratory_and_cough_risk
+
+        low_risk = predict_respiratory_and_cough_risk({"temp_c": 25.0, "humidity_pct": 48.0, "mq135_raw": 300.0})
+        self.assertEqual(low_risk["cough_risk_level"], "LOW")
+        high_risk = predict_respiratory_and_cough_risk(
+            {"temp_c": 15.0, "humidity_pct": 22.0, "mq135_raw": 680.0},
+            cough_detected=True,
+        )
+        self.assertEqual(high_risk["cough_risk_level"], "HIGH")
+
         await bridge.handle_incoming_line("POSE:OFFER_LOLLIPOP")
         self.assertEqual(bridge.latest_pose, "OFFER_LOLLIPOP")
 

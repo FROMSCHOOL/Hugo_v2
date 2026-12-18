@@ -142,6 +142,78 @@ def estimate_stress_biomarkers(readings: dict[str, Any]) -> SoftwareBiomarkerRep
     )
 
 
+def predict_respiratory_and_cough_risk(
+    readings: dict[str, Any],
+    *,
+    cough_detected: bool = False,
+    fever_screen_flag: bool = False,
+) -> dict[str, Any]:
+    """Predict cough/respiratory irritation risk from room temp, humidity, MQ-135, mic cough, and camera flush."""
+    temp = readings.get("temp_c")
+    hum = readings.get("humidity_pct")
+    mq = readings.get("mq135_raw")
+
+    score = 10.0
+    triggers: list[str] = []
+
+    if temp is not None and float(temp) > 0.0:
+        t_v = float(temp)
+        if t_v < 16.0:
+            score += 28.0
+            triggers.append(f"Cold room air ({t_v:.1f}°C) can trigger airway/cough irritation")
+        elif t_v < 20.0:
+            score += 14.0
+            triggers.append(f"Cool room air ({t_v:.1f}°C)")
+        elif t_v > 33.0:
+            score += 12.0
+            triggers.append(f"Warm room air ({t_v:.1f}°C)")
+
+    if hum is not None and float(hum) > 0.0:
+        h_v = float(hum)
+        if h_v < 30.0:
+            score += 22.0
+            triggers.append(f"Dry room air ({h_v:.0f}% humidity) dries throat/airways")
+        elif h_v > 75.0:
+            score += 16.0
+            triggers.append(f"High humidity ({h_v:.0f}%) may aggravate congestion/allergens")
+
+    if mq is not None:
+        mq_v = float(mq)
+        if mq_v >= 650.0:
+            score += 35.0
+            triggers.append(f"Poor air quality / irritants (MQ-135 {mq_v:.0f})")
+        elif mq_v >= 420.0:
+            score += 18.0
+            triggers.append(f"Moderate air irritants (MQ-135 {mq_v:.0f})")
+
+    if cough_detected:
+        score += 30.0
+        triggers.append("Acoustic cough sound detected on microphone")
+    if fever_screen_flag:
+        score += 15.0
+        triggers.append("Facial flush indicator detected on camera")
+
+    score = round(min(100.0, score), 1)
+    if score >= 60.0:
+        level = "HIGH"
+    elif score >= 35.0:
+        level = "MODERATE"
+    else:
+        level = "LOW"
+
+    if triggers:
+        summary = f"{level} cough/respiratory risk ({int(score)}%): " + "; ".join(triggers)
+    else:
+        summary = f"{level} cough/respiratory risk ({int(score)}%): room climate and air quality are comfortable for breathing."
+
+    return {
+        "cough_risk_score": score,
+        "cough_risk_level": level,
+        "predicted_triggers": triggers,
+        "cough_prediction_summary": summary,
+    }
+
+
 def detect_cough_from_wav(wav_bytes: bytes) -> bool:
     """Detect sharp percussive cough-like acoustic bursts (high crest factor + short high-energy burst)."""
     if not wav_bytes or len(wav_bytes) < 64:
