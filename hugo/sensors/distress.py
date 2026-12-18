@@ -12,6 +12,7 @@ _DISTRESS_PATTERNS = [
     re.compile(r"\bouch+\b", re.I),
     re.compile(r"\b(it hurts|that hurts|i'm hurt|i am hurt)\b", re.I),
     re.compile(r"\b(severe pain|sharp pain|help me)\b", re.I),
+    re.compile(r"\b(i(?:'m| am) not okay|i do not feel okay|i don't feel okay|not feeling okay|i feel unwell|i need medical help)\b", re.I),
 ]
 
 

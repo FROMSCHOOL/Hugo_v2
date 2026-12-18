@@ -10,6 +10,38 @@ _None._
 
 ## Resolved & Verified Tasks
 
+### `TASK-007`: Nearby Doctor Search and Provider Links
+* **Severity:** `MEDIUM`
+* **Subsystem:** `WEB_SEARCH`
+* **Symptom Description:** Requests for nearby doctors were not recognized as live-search requests, and Hugo could not provide provider pages.
+* **Root-Cause Category & Diagnosis:** `RC-SEARCH-INTENT` — doctor and clinic queries were absent from live-search intent detection, and the search response discarded source URLs.
+* **Corrective Action Taken:** Route provider searches through web search, request browser location permission for “near me” queries, ask for a city or postal code if location is unavailable, and display cited provider pages plus a Google Maps results link. The feature does not book appointments or contact providers.
+* **Regression Verification:** Added tests for doctor-search routing, optional location, source citations, and provider link creation.
+
+### `TASK-004`: Delayed, Repeated, or Interrupted TTS Replies
+* **Severity:** `HIGH`
+* **Subsystem:** `TTS_PIPELINE`
+* **Symptom Description:** Hugo waited for every sentence to synthesize and for hardware lip-sync to finish before completing speech handling. Browser autoplay rejection also discarded the current sentence, and delayed chunks could arrive after an interruption.
+* **Root-Cause Category & Diagnosis:** `RC-TTS-ORDER` — sentence WAVs were concatenated before delivery, speech synthesis and lip-sync shared the event path, and the tablet advanced its queue when audio playback was blocked.
+* **Corrective Action Taken:** Send each synthesized sentence immediately with an ordered index and shared speech ID; run synthesis and lip-sync as cancellable background tasks; reject stale chunks; retry blocked audio on a user gesture.
+* **Regression Verification:** Added `tests/test_speech_pipeline.py` to verify one ordered speech stream and one initial playback message. Passed with the available mock TTS engine.
+
+### `TASK-005`: Repeated Hugo Introduction After Onboarding
+* **Severity:** `MEDIUM`
+* **Subsystem:** `CONVERSATION`
+* **Symptom Description:** After Hugo asked who the user was, onboarding prompted the model to introduce itself again, with no greeting in conversation history.
+* **Root-Cause Category & Diagnosis:** `RC-GREETING-HISTORY` — the onboarding follow-up requested another introduction and omitted the initial greeting from history.
+* **Corrective Action Taken:** Store the initial greeting in conversation history and ask the model to acknowledge the user's name without repeating Hugo's introduction.
+* **Regression Verification:** Added onboarding and normal conversation assertions to `tests/test_state.py`.
+
+### `TASK-006`: Unrequested Medical Check-ins and Duplicate Spoken Replies
+* **Severity:** `HIGH`
+* **Subsystem:** `CARE_ROUTING`
+* **Symptom Description:** Background sensor anomalies initiated spoken medical triage; comfort requests exposed rating UI; ECG and breathing shortcuts emitted duplicate or unsupported check-in speech.
+* **Root-Cause Category & Diagnosis:** `RC-TRIAGE-ROUTING` — sensor thresholds and comfort keywords were allowed to open rating flows, and shortcut handlers sent speech before invoking the shared TTS path.
+* **Corrective Action Taken:** Keep sensor anomalies in silent telemetry, reserve rating triage for user distress or high pain, remove duplicate shortcut broadcasts, and route breathing requests through the normal response path.
+* **Regression Verification:** Added explicit distress, ordinary conversation, comfort, and silent sensor anomaly cases to `tests/test_state.py`.
+
 ### `TASK-001`: `SCHEDULED_TICK` Not Preempted by `PROXIMITY_DETECTED`
 * **Severity:** `HIGH`
 * **Subsystem:** `LAPTOP_BUS`

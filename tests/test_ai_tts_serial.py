@@ -1,8 +1,12 @@
 """Unit tests for Hack Club AI JSON parsing, Chatterbox-Turbo mock TTS, lip-sync, and Mega serial protocol."""
 
+import sys
+import types
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from hugo.ai import build_search_query, parse_ai_response
+from hugo.ai.surfing import WebSurfer
 from hugo.events import AsyncEventBus, EventType
 from hugo.sensors import ScheduledSensorLoop
 from hugo.db import ProfileStore
@@ -85,7 +89,84 @@ class TestAIAndTTSAndSerial(unittest.TestCase):
         self.assertEqual(pose, {"event": "POSE_STATUS", "pose": "OFFER_LOLLIPOP"})
 
 
+class TestWebSurferDoctors(unittest.IsolatedAsyncioTestCase):
+    async def test_doctor_search_preserves_verified_citations_and_no_booking_instruction(self) -> None:
+        captured = {}
+
+        class Response:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "choices": [{"message": {"content": "Example Clinic is nearby."}}],
+                    "citations": ["https://clinic.example/doctors"],
+                }
+
+        class Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, _url, *, json, headers):
+                captured.update(json)
+                return Response()
+
+        with patch("httpx.AsyncClient", return_value=Client()):
+            result = await WebSurfer().surf(
+                "Find current primary care doctors near Austin", doctor_search=True
+            )
+
+        self.assertIn("Example Clinic", result)
+        self.assertIn("https://clinic.example/doctors", result)
+        instruction = captured["messages"][0]["content"]
+        self.assertIn("Do not book", instruction)
+
+
 class TestSerialBridgeAsync(unittest.IsolatedAsyncioTestCase):
+    async def test_read_error_closes_stale_handle_and_reconnects(self) -> None:
+        bridge = ArduinoSerialBridge(AsyncEventBus(), mock=False, port="COM_TEST")
+
+        class BrokenConnection:
+            is_open = True
+
+            def __init__(self):
+                self.closed = False
+
+            def readline(self):
+                raise OSError("ClearCommError failed")
+
+            def close(self):
+                self.closed = True
+                self.is_open = False
+
+        class RecoveredConnection:
+            is_open = True
+
+            def readline(self):
+                bridge._running = False
+                return b""
+
+            def close(self):
+                self.is_open = False
+
+        broken = BrokenConnection()
+        recovered = RecoveredConnection()
+        bridge._serial_conn = broken
+        bridge._running = True
+        serial_module = types.ModuleType("serial")
+        serial_module.Serial = lambda *_args, **_kwargs: recovered
+
+        with patch.dict(sys.modules, {"serial": serial_module}), patch(
+            "asyncio.sleep", new=AsyncMock()
+        ):
+            await bridge._read_loop()
+
+        self.assertTrue(broken.closed)
+        self.assertIs(bridge._serial_conn, recovered)
+
     async def test_incoming_proximity_and_telemetry_update_bus_and_sensors(self) -> None:
         bus = AsyncEventBus()
         store = ProfileStore(":memory:")
@@ -124,16 +205,6 @@ class TestSerialBridgeAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(assess_safety_status({"temp_c": 26.5, "humidity_pct": 50.0, "mq135_raw": 320.0})["level"], "SAFE")
         self.assertEqual(assess_safety_status({"temp_c": 26.5, "mq135_raw": 480.0})["level"], "CAUTION")
         self.assertEqual(assess_safety_status({"temp_c": 39.0, "mq135_raw": 700.0})["level"], "HARMFUL")
-
-        from hugo.sensors.biomarkers import predict_respiratory_and_cough_risk
-
-        low_risk = predict_respiratory_and_cough_risk({"temp_c": 25.0, "humidity_pct": 48.0, "mq135_raw": 300.0})
-        self.assertEqual(low_risk["cough_risk_level"], "LOW")
-        high_risk = predict_respiratory_and_cough_risk(
-            {"temp_c": 15.0, "humidity_pct": 22.0, "mq135_raw": 680.0},
-            cough_detected=True,
-        )
-        self.assertEqual(high_risk["cough_risk_level"], "HIGH")
 
         await bridge.handle_incoming_line("POSE:OFFER_LOLLIPOP")
         self.assertEqual(bridge.latest_pose, "OFFER_LOLLIPOP")

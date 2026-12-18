@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import cv2
-import joblib
 import numpy as np
 
 _SENSOR_CLASSES = ("normal", "elevated_stress", "air_voc_alert")
@@ -143,108 +142,28 @@ def estimate_stress_biomarkers(readings: dict[str, Any]) -> SoftwareBiomarkerRep
     )
 
 
-_COUGH_MODEL_PATH = _MODELS_DIR / "cough_classifier.joblib"
-_COUGH_MODEL: Any = None
-_COUGH_MODEL_CHECKED = False
-
-
-def _get_cough_model() -> Any:
-    global _COUGH_MODEL, _COUGH_MODEL_CHECKED
-    if _COUGH_MODEL_CHECKED:
-        return _COUGH_MODEL
-    _COUGH_MODEL_CHECKED = True
-    if _COUGH_MODEL_PATH.exists():
-        try:
-            _COUGH_MODEL = joblib.load(_COUGH_MODEL_PATH)
-        except Exception:
-            _COUGH_MODEL = None
-    return _COUGH_MODEL
-
-
-def extract_cough_features(samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
-    """Extract 24-dim time/spectral acoustic features for cough vs speech/noise classification."""
-    if samples.size == 0:
-        return np.zeros(24, dtype=np.float32)
-    x = samples.astype(np.float32)
-    if sample_rate != 16000 and x.size > 16:
-        new_len = max(16, int(round(x.size * (16000.0 / float(sample_rate)))))
-        x = np.interp(
-            np.linspace(0.0, 1.0, new_len, endpoint=False),
-            np.linspace(0.0, 1.0, x.size, endpoint=False),
-            x,
-        ).astype(np.float32)
-
-    rms = float(np.sqrt(np.mean(x * x)))
-    peak = float(np.max(np.abs(x)))
-    crest = peak / max(1e-5, rms)
-    zcr = float(np.mean(np.abs(np.diff(np.signbit(x))))) if x.size > 1 else 0.0
-
-    # 25ms frame energy envelope
-    hop = 400
-    n_frames = max(1, x.size // hop)
-    frames = x[: n_frames * hop].reshape(n_frames, hop)
-    frame_rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-10)
-    med_rms = float(np.median(frame_rms))
-    attack_ratio = float(np.max(frame_rms)) / max(1e-5, med_rms)
-    burst_fraction = float(np.mean(frame_rms > (2.5 * max(1e-4, med_rms))))
-
-    # Spectral features via FFT
-    win = np.hanning(x.size).astype(np.float32)
-    mag = np.abs(np.fft.rfft(x * win)) + 1e-8
-    freqs = np.fft.rfftfreq(x.size, d=1.0 / 16000.0)
-    mag_sum = float(np.sum(mag))
-    centroid = float(np.sum(freqs * mag) / max(1e-8, mag_sum)) / 8000.0
-    geo_mean = float(np.exp(np.mean(np.log(mag))))
-    flatness = geo_mean / max(1e-8, float(np.mean(mag)))
-
-    # 16 equal-width spectral band log-energies (0 - 8000 Hz)
-    bins = np.array_split(mag, 16)
-    band_energies = np.array([float(np.log1p(np.mean(b * b))) for b in bins], dtype=np.float32)
-    band_norm = band_energies / max(1e-5, float(np.linalg.norm(band_energies)))
-
-    scalars = np.array(
-        [rms, peak, crest / 15.0, zcr, min(attack_ratio / 10.0, 2.0), burst_fraction, centroid, flatness],
-        dtype=np.float32,
-    )
-    return np.concatenate([scalars, band_norm])
-
-
 def detect_cough_from_wav(wav_bytes: bytes) -> bool:
-    """Detect cough from WAV audio using trained ML classifier + acoustic burst guard."""
+    """Detect sharp percussive cough-like acoustic bursts (high crest factor + short high-energy burst)."""
     if not wav_bytes or len(wav_bytes) < 64:
         return False
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             raw = wf.readframes(wf.getnframes())
             sampwidth = wf.getsampwidth()
-            sr = wf.getframerate()
-            n_ch = wf.getnchannels()
     except Exception:
         return False
     if sampwidth != 2 or not raw:
         return False
 
     samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    if n_ch > 1:
-        samples = samples.reshape(-1, n_ch).mean(axis=1)
     if samples.size < 1600:
         return False
     rms = float(np.sqrt(np.mean(samples * samples)))
     peak = float(np.max(np.abs(samples)))
-    if rms < 0.015 or peak < 0.12:
+    if rms < 0.02:
         return False
-
     crest = peak / max(1e-5, rms)
-    model = _get_cough_model()
-    if model is not None:
-        try:
-            feat = extract_cough_features(samples, sr).reshape(1, -1)
-            prob = float(model.predict_proba(feat)[0][1])
-            if prob >= 0.60:
-                return True
-        except Exception:
-            pass
-
+    # Coughs produce sharp impulse spikes (high crest factor) compared to steady speech
     return crest >= 6.8 and peak >= 0.35
 
 

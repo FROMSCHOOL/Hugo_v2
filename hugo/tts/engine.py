@@ -60,22 +60,26 @@ _TAG_RE = re.compile(r"\[([a-zA-Z_ ]+)\]")
 
 def _resolve_path(value: str | Path | None, candidates: tuple[Path, ...]) -> Path | None:
     """Resolve an explicit path (relative to the repo roots) or first existing candidate."""
+    requested: Path | None = None
     if value:
         path = Path(value).expanduser()
         if path.is_absolute():
-            return path
-        for root in _SEARCH_ROOTS:
-            resolved = (root / path).resolve()
-            if resolved.exists():
-                return resolved
-        return (_REPO_ROOT / path).resolve()
+            if path.exists():
+                return path
+            requested = path
+        else:
+            for root in _SEARCH_ROOTS:
+                resolved = (root / path).resolve()
+                if resolved.exists():
+                    return resolved
+            requested = (_REPO_ROOT / path).resolve()
 
     for relative in candidates:
         for root in _SEARCH_ROOTS:
             resolved = (root / relative).resolve()
             if resolved.exists():
                 return resolved
-    return None
+    return requested
 
 
 def default_model_path() -> Path | None:
@@ -195,7 +199,12 @@ class ChatterboxTurboEngine:
             except ImportError:
                 pass
 
-            if self._model_path is not None and Path(self._model_path).exists():
+            has_local_weights = (
+                self._model_path is not None
+                and Path(self._model_path).is_dir()
+                and any(Path(self._model_path).iterdir())
+            )
+            if has_local_weights:
                 logger.info("Loading local Chatterbox-Turbo weights from %s on %s...", self._model_path, device)
                 self._model = ChatterboxTurboTTS.from_local(str(self._model_path), device=device)
             else:

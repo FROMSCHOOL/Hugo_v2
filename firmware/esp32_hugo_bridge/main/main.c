@@ -30,8 +30,8 @@
 #include "cJSON.h"
 
 // ---------------- CONFIGURATION ----------------
-#define WIFI_SSID        "YOUR_WIFI_SSID"
-#define WIFI_PASS        "YOUR_WIFI_PASSWORD"
+#define WIFI_SSID        "HUGO"
+#define WIFI_PASS        "podapoda"
 #define HUGO_SERVER_BASE "http://192.168.1.100:8000"
 
 // UART2 -> Separate Arm Arduino (via 3.3V<->5V voltage divider/shifter)

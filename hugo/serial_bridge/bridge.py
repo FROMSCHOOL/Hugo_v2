@@ -239,6 +239,41 @@ class ArduinoSerialBridge:
         await self.start()
         return self.serial_status
 
+    async def _recover_serial_connection(self, cause: Exception) -> None:
+        """Drop a failed Windows/USB handle and retry without flooding logs."""
+        stale_conn = self._serial_conn
+        self._serial_conn = None
+        if stale_conn is not None:
+            try:
+                await asyncio.to_thread(stale_conn.close)
+            except Exception:
+                pass
+
+        delay = 0.5
+        while self._running:
+            try:
+                await asyncio.sleep(delay)
+                if not self._running:
+                    return
+
+                import serial  # type: ignore
+
+                self._serial_conn = serial.Serial(self._port, self._baud, timeout=0.05)
+                logger.info("Reconnected to Arduino on %s @ %d baud", self._port, self._baud)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._serial_conn = None
+                logger.warning(
+                    "Arduino serial reconnect failed on %s (%s; original read error: %s); retrying in %.1fs",
+                    self._port,
+                    exc,
+                    cause,
+                    delay,
+                )
+                delay = min(delay * 2, 10.0)
+
     async def _write_line(self, line: str) -> None:
         self._sent_commands.append(line.strip())
         if len(self._sent_commands) > 300:
@@ -356,6 +391,12 @@ class ArduinoSerialBridge:
                     await asyncio.sleep(0.02)
             except asyncio.CancelledError:
                 break
-            except Exception:
-                logger.exception("Error reading from Arduino Mega serial port")
-                await asyncio.sleep(0.2)
+            except Exception as exc:
+                if not self._running:
+                    break
+                logger.warning(
+                    "Arduino serial read failed on %s; reconnecting: %s",
+                    self._port,
+                    exc,
+                )
+                await self._recover_serial_connection(exc)

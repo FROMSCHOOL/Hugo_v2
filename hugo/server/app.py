@@ -96,6 +96,21 @@ def _safe_b64decode(val: Any) -> bytes:
         return b""
 
 
+def _validated_location(value: Any) -> dict[str, float] | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        latitude = float(value.get("latitude"))
+        longitude = float(value.get("longitude"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(latitude) and math.isfinite(longitude)):
+        return None
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        return None
+    return {"latitude": latitude, "longitude": longitude}
+
+
 def _register_tablet_ws(
     application: FastAPI,
     orchestrator: HugoOrchestrator,
@@ -189,6 +204,7 @@ def _register_tablet_ws(
                             "text": data.get("text", ""),
                             "person_id": data.get("person_id"),
                             "name": data.get("name"),
+                            "location": _validated_location(data.get("location")),
                         },
                     )
                     await orchestrator.bus.publish(ev)

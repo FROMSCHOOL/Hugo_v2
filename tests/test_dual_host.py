@@ -14,6 +14,22 @@ from hugo.server.orchestrator import HugoOrchestrator
 
 
 class TestDualHostAndCentralBrain(unittest.TestCase):
+    def test_tablet_routes_include_doctor_search_and_provider_links(self) -> None:
+        cfg = HugoSettings(db_path=":memory:", mock_serial=True, tts_backend="mock")
+        orchestrator = HugoOrchestrator(cfg)
+        app = create_tablet_app(orchestrator, ConnectionManager(), cfg)
+        try:
+            with TestClient(app) as client:
+                root = client.get("/")
+                display = client.get("/tablet")
+                self.assertEqual(root.status_code, 200)
+                self.assertIn("doctor-search-links", root.text)
+                self.assertIn("navigator.geolocation", root.text)
+                self.assertEqual(display.status_code, 200)
+                self.assertIn("search-links-card", display.text)
+        finally:
+            orchestrator.store.close()
+
     def test_vision_embedding_extractor(self) -> None:
         self.assertIsNone(extract_face_embedding_from_b64(""))
         fake_bytes = bytes(range(64)) * 2
@@ -47,6 +63,12 @@ class TestDualHostAndCentralBrain(unittest.TestCase):
             self.assertEqual(r_tab.status_code, 200)
             self.assertIn("Hugo Stomach Display", r_tab.text)
             self.assertIn("/static/media.js", r_tab.text)
+            self.assertIn("doctor-search-links", r_tab.text)
+            self.assertIn("navigator.geolocation", r_tab.text)
+
+            display = t_client.get("/tablet")
+            self.assertEqual(display.status_code, 200)
+            self.assertIn("search-links-card", display.text)
 
             # 2. Admin root serves Admin Monitor UI + static assets
             r_adm = a_client.get("/")

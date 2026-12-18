@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import logging
+import re
 import time
 import uuid
-import wave
 from collections import deque
 from typing import Any, Awaitable, Callable
+from urllib.parse import quote_plus
 
 from hugo.ai.client import AIResponse, HackClubAIClient, build_context_messages
+from hugo.ai.doctors import find_nearby_providers
 from hugo.ai.surfing import WebSurfer
 from hugo.companion import (
     CaregiverNotifier,
@@ -36,7 +37,7 @@ from hugo.server.log_buffer import get_live_log_buffer
 from hugo.state.machine import CareStateMachine, EyeExpression, RoutingDecision, UIState
 from hugo.stt import OfflineSTTEngine
 from hugo.tts.engine import ChatterboxTurboEngine, split_sentences
-from hugo.tts.lipsync import extract_lipsync_frames
+from hugo.tts.lipsync import LipSyncFrame, extract_lipsync_frames
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,43 @@ def _infer_injured_region(text: str) -> str:
     return "none"
 
 
+def _doctor_location_hint(text: str) -> str:
+    match = re.search(
+        r"\b(?:in|near|around)\s+(?!me\b|here\b)([a-z][a-z0-9 ,.'-]{1,50})",
+        text,
+        re.I,
+    )
+    if not match:
+        return ""
+    value = re.split(r"\b(?:please|for me|right now|today)\b", match.group(1), maxsplit=1, flags=re.I)[0]
+    value = value.strip(" .,!?-")
+    return "" if value.lower() in {"me", "here", "my area", "near me"} else value
+
+
+def _requested_provider(text: str) -> str:
+    match = re.search(
+        r"\b(dentist|pediatrician|dermatologist|cardiologist|urgent care|clinic|gp|physician|doctor|"
+        r"optometrist|ophthalmologist|orthopedist|orthopedic|neurologist|psychiatrist|psychologist|"
+        r"gynecologist|obgyn|urologist|oncologist|surgeon|ent specialist|physical therapist)\b",
+        text,
+        re.I,
+    )
+    term = match.group(1).lower() if match else "doctor"
+    return "primary care doctor" if term == "gp" else term
+
+
+def _search_result_links(search_context: str, maps_url: str) -> list[dict[str, str]]:
+    links = []
+    seen = set()
+    for raw_url in re.findall(r"https://[^\s<>()\[\]{}\"']+", search_context):
+        url = raw_url.rstrip(".,;:")
+        if url not in seen:
+            seen.add(url)
+            links.append({"title": url.split("/")[2], "url": url})
+    links.append({"title": "See all nearby providers on Google Maps", "url": maps_url})
+    return links[:8]
+
+
 class HugoOrchestrator:
     """Coordinates all Hugo subsystems on the laptop server."""
 
@@ -90,6 +128,7 @@ class HugoOrchestrator:
         self.traces: deque[dict[str, Any]] = deque(maxlen=100)
         self.tts_ready: bool = self.settings.tts_backend == "mock"
         self._speak_task: asyncio.Task[None] | None = None
+        self._tts_task: asyncio.Task[None] | None = None
 
         self.store = store or ProfileStore(self.settings.db_path)
         self.bus = AsyncEventBus()
@@ -210,12 +249,19 @@ class HugoOrchestrator:
     async def interrupt_speech(self) -> bool:
         """Cancel any active speech/lip-sync task for immediate barge-in."""
         self._speech_seq += 1
-        if self._speak_task is not None and not self._speak_task.done():
-            self._speak_task.cancel()
-            try:
-                await self._speak_task
-            except asyncio.CancelledError:
-                pass
+        active_tasks = [
+            task for task in (self._tts_task, self._speak_task)
+            if task is not None and not task.done()
+        ]
+        if active_tasks:
+            for task in active_tasks:
+                task.cancel()
+            for task in active_tasks:
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            self._tts_task = None
             self._speak_task = None
             await self.arduino.send_led_state(UIState.LISTENING.value, 0.0)
             self.state_machine.context.ui_state = UIState.LISTENING
@@ -471,16 +517,7 @@ class HugoOrchestrator:
                     self._ecg_checkup_active = False
                     analysis = self._analyze_ecg_recording()
                     self._ecg_last_analysis = analysis
-                    snap = self.get_telemetry_snapshot()
                     safety = analysis["safety"]
-                    await self._push_tablet({
-                        "type": "speak",
-                        "ui_status": UIState.ALERT_CHECK.value if safety["level"] != "SAFE" else UIState.SPEAKING.value,
-                        "eye_expression": "alert" if safety["level"] == "HARMFUL" else "caring",
-                        "spoken_text": analysis["summary"],
-                        "results_summary": analysis["summary"],
-                        "telemetry": snap,
-                    })
                     await self._speak_and_sync(
                         spoken_text=f"[sigh] {analysis['summary']}",
                         eye_expression="alert" if safety["level"] == "HARMFUL" else "caring",
@@ -504,16 +541,7 @@ class HugoOrchestrator:
                     self._ecg_samples.clear()
                     self._ecg_started_at = time.time()
                     self._ecg_checkup_active = True
-                    snap = self.get_telemetry_snapshot()
                     msg_txt = "[clear throat] Starting your ECG checkup now. Stay relaxed while I record and analyze your signal. Say stop whenever you are ready."
-                    await self._push_tablet({
-                        "type": "speak",
-                        "ui_status": UIState.ALERT_CHECK.value,
-                        "eye_expression": "attentive",
-                        "spoken_text": msg_txt,
-                        "results_summary": "ECG Checkup Recording Active — Say 'stop' to finish & analyze.",
-                        "telemetry": snap,
-                    })
                     await self._speak_and_sync(
                         spoken_text=msg_txt,
                         eye_expression="attentive",
@@ -547,32 +575,6 @@ class HugoOrchestrator:
                         spoken_text=f"[chuckle] Got it, {uname}. I will remind you to {task_txt}.",
                         eye_expression="happy",
                         ui_status=UIState.SPEAKING.value,
-                        post_ui_status=UIState.LISTENING.value,
-                    )
-                    return
-
-                if any(p in spoken_lower for p in ("breathing exercise", "calm me", "panic", "anxious", "stressed")):
-                    steps = [
-                        "Inhale slowly through your nose for 4 seconds.",
-                        "Hold gently for 4 seconds while relaxing your shoulders.",
-                        "Exhale steadily through your mouth for 6 seconds.",
-                        "Repeat for 4 cycles while I monitor your chest telemetry.",
-                    ]
-                    await self.arduino.send_arm_gesture("COMFORT_REACH")
-                    await self._push_tablet({
-                        "type": "speak",
-                        "ui_status": UIState.LOLLIPOP_MODE.value,
-                        "eye_expression": "caring",
-                        "spoken_text": "[sigh] Your stress indicators appear elevated. Let us regulate your breathing together.",
-                        "results_summary": "Guided Autonomic Breathing & Relaxation Protocol",
-                        "training_or_care_steps": steps,
-                        "offer_lollipop": True,
-                        "show_rating": True,
-                    })
-                    await self._speak_and_sync(
-                        spoken_text="[sigh] Let us slow your breathing together. Follow the steps on screen, and take a lollipop for comfort.",
-                        eye_expression="caring",
-                        ui_status=UIState.LOLLIPOP_MODE.value,
                         post_ui_status=UIState.LISTENING.value,
                     )
                     return
@@ -649,7 +651,7 @@ class HugoOrchestrator:
             self.store.log_sensor_reading(
                 readings,
                 person_id=ctx.active_user.person_id if ctx.active_user else None,
-                anomaly=False,
+                anomaly=bool(decision.anomaly_summary),
             )
             await self._push_tablet(
                 {
@@ -672,10 +674,15 @@ class HugoOrchestrator:
                             eye_expression=EyeExpression.ATTENTIVE,
                             prompt_text=guest_text,
                             needs_surfing=decision.needs_surfing,
+                            doctor_search=decision.doctor_search,
+                            user_location=decision.user_location,
                         )
                     )
                 return
             self._greeted_this_session = True
+            ctx = self.state_machine.context
+            if not ctx.history_turns:
+                ctx.history_turns.append({"role": "assistant", "content": decision.spoken_override})
             await self.arduino.send_arm_gesture("WAVE")
             await self._push_tablet(
                 {
@@ -731,6 +738,70 @@ class HugoOrchestrator:
         if decision.action == "ai_reason":
             await self._run_ai_pipeline(decision)
 
+    async def _run_doctor_search(self, decision: RoutingDecision, user: Any) -> None:
+        """Return only named provider listings supplied by OSM, never model-invented doctors."""
+        location = decision.user_location or {}
+        latitude = location.get("latitude")
+        longitude = location.get("longitude")
+        location_hint = _doctor_location_hint(decision.prompt_text)
+        maps_area = (
+            f"{latitude},{longitude}"
+            if latitude is not None and longitude is not None
+            else location_hint
+        )
+        maps_query = f"{_requested_provider(decision.prompt_text)} near {maps_area}" if maps_area else _requested_provider(decision.prompt_text)
+        maps_url = "https://www.google.com/maps/search/?api=1&query=" + quote_plus(maps_query)
+
+        if latitude is None or longitude is None:
+            if location_hint:
+                spoken = f"I do not have device location for a verified nearby listing. I opened map results for {location_hint}."
+                links = [{"title": f"Search {_requested_provider(decision.prompt_text)} near {location_hint} on Google Maps", "url": maps_url}]
+                summary = "No provider names are shown because Hugo does not have location-backed listings for this area. Open the map search to see current results."
+            else:
+                spoken = "To find nearby doctors, open Hugo over HTTPS and allow location access, or tell me a city or postal code."
+                links = []
+                summary = "Location access is needed for nearby provider listings."
+        else:
+            providers = await find_nearby_providers(
+                float(latitude), float(longitude), request=decision.prompt_text
+            )
+            links = []
+            lines = []
+            for provider in providers:
+                distance = f"{provider.distance_km:.1f} km away"
+                details = ", ".join(part for part in (provider.category, distance, provider.address) if part)
+                lines.append(f"{provider.name} — {details}")
+                links.append({"title": f"{provider.name} — {details}", "url": provider.website_url or provider.source_url})
+            links.append({"title": "See nearby provider results on Google Maps", "url": maps_url})
+            if providers:
+                spoken = f"I found {len(providers)} named provider listings in OpenStreetMap. Their source pages are on screen; please confirm current details with each provider."
+                summary = "Mapped provider listings (OpenStreetMap):\n" + "\n".join(lines) + "\nListings may be incomplete; confirm details before visiting."
+            else:
+                spoken = "I did not find any named provider listings in the map data for this area. I opened a broader map search for you."
+                summary = "No named providers were returned by OpenStreetMap for this area. Use the map search for broader, current results."
+
+        if user is not None:
+            spoken = spoken.replace("for you.", f"for you, {user.name}.")
+        await self._push_tablet({
+            "type": "ui_state", "ui_status": UIState.SPEAKING.value,
+            "eye_expression": EyeExpression.ATTENTIVE.value,
+            "active_user": user.name if user else None,
+            "prompt": spoken, "results_summary": summary,
+        })
+        await self._speak_and_sync(
+            spoken_text=spoken,
+            eye_expression=EyeExpression.ATTENTIVE.value,
+            ui_status=UIState.SPEAKING.value,
+            post_ui_status=UIState.LISTENING.value,
+            ai_response=AIResponse(
+                spoken_text=spoken,
+                ui_status=UIState.SPEAKING.value,
+                eye_expression=EyeExpression.ATTENTIVE.value,
+                results_summary=summary,
+            ),
+            search_links=links,
+        )
+
     async def _run_ai_pipeline(self, decision: RoutingDecision) -> None:
         ctx = self.state_machine.context
         user = ctx.active_user
@@ -746,7 +817,12 @@ class HugoOrchestrator:
             }
         )
 
+        if decision.doctor_search:
+            await self._run_doctor_search(decision, user)
+            return
+
         search_context = ""
+        search_links: list[dict[str, str]] = []
         if decision.needs_surfing:
             await self._push_admin({
                 "type": "admin_pipeline",
@@ -808,7 +884,13 @@ class HugoOrchestrator:
                 "request": decision.prompt_text,
                 "response": str(exc),
             })
-            if search_context:
+            if decision.doctor_search:
+                fallback_spoken = (
+                    "I found doctor search pages for you. Please review the provider details on screen."
+                    if search_links else
+                    "I could not verify nearby doctors. Please share your city or postal code."
+                )
+            elif search_context:
                 fallback_spoken = f"Here is what I found{', ' + user.name if user else ''}. {search_context[:260]}"
             elif decision.anomaly_summary:
                 fallback_spoken = (
@@ -826,16 +908,18 @@ class HugoOrchestrator:
                 eye_expression="caring",
                 arm_gesture="OFFER_LOLLIPOP" if decision.offer_lollipop else "REST",
                 offer_lollipop=decision.offer_lollipop,
-                show_rating=True,
+                show_rating=decision.show_rating,
                 results_summary=search_context or decision.anomaly_summary or "Care check-in active.",
                 training_or_care_steps=[
                     "Inhale slowly for 4 seconds.",
                     "Exhale gently for 6 seconds.",
                     "Rate your comfort below when ready.",
-                ],
+                ] if decision.offer_lollipop else [],
             )
 
         ctx.offer_lollipop = ctx.offer_lollipop or ai_resp.offer_lollipop
+        is_user_triage = ctx.care_mode.value in ("TRIAGE_AND_COMFORT", "ALERT_CHECK")
+        ai_resp.show_rating = bool(decision.show_rating or (is_user_triage and ai_resp.show_rating))
         ctx.show_rating = ctx.show_rating or ai_resp.show_rating
         ctx.history_turns.append({"role": "user", "content": decision.prompt_text})
         ctx.history_turns.append({"role": "assistant", "content": ai_resp.spoken_text})
@@ -906,6 +990,7 @@ class HugoOrchestrator:
                 UIState.LOLLIPOP_MODE.value if ai_resp.offer_lollipop else UIState.LISTENING.value
             ),
             ai_response=ai_resp,
+            search_links=search_links,
         )
 
     async def _speak_and_sync(
@@ -916,6 +1001,44 @@ class HugoOrchestrator:
         ui_status: str,
         post_ui_status: str,
         ai_response: AIResponse | None = None,
+        search_links: list[dict[str, str]] | None = None,
+    ) -> None:
+        if any(task is not None and not task.done() for task in (self._tts_task, self._speak_task)):
+            await self.interrupt_speech()
+
+        self._tts_task = asyncio.create_task(
+            self._synthesize_and_stream(
+                spoken_text=spoken_text,
+                eye_expression=eye_expression,
+                ui_status=ui_status,
+                post_ui_status=post_ui_status,
+                ai_response=ai_response,
+                search_links=search_links,
+            ),
+            name="hugo-tts-stream",
+        )
+        self._tts_task.add_done_callback(self._log_tts_task_failure)
+
+    @staticmethod
+    def _log_tts_task_failure(task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error(
+                "TTS stream task failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    async def _synthesize_and_stream(
+        self,
+        *,
+        spoken_text: str,
+        eye_expression: str,
+        ui_status: str,
+        post_ui_status: str,
+        ai_response: AIResponse | None = None,
+        search_links: list[dict[str, str]] | None = None,
     ) -> None:
         self._speech_seq += 1
         speech_id = self._speech_seq
@@ -944,7 +1067,9 @@ class HugoOrchestrator:
         total_dur = 0.0
         last_voice = self.tts.voice
         last_sr = 24000
-        wav_parts: list[bytes] = []
+        total_frames = 0
+        lip_frames = []
+        lip_offset_ms = 0
 
         for idx, chunk_text in enumerate(chunks):
             if speech_id != self._speech_seq:
@@ -952,39 +1077,54 @@ class HugoOrchestrator:
             speech = await asyncio.to_thread(self.tts.synthesize, chunk_text)
             if speech_id != self._speech_seq:
                 return
-            wav_parts.append(speech.wav_bytes)
             total_dur += speech.duration_seconds
             last_voice = speech.voice
             last_sr = speech.sample_rate
+            frames = extract_lipsync_frames(speech.wav_bytes, fps=self.settings.lipsync_fps)
+            lip_frames.extend(
+                LipSyncFrame(f.timestamp_ms + lip_offset_ms, f.amplitude, f.viseme)
+                for f in frames
+            )
+            lip_offset_ms += round(len(frames) * 1000 / max(1, self.settings.lipsync_fps))
+            total_frames += len(frames)
 
-        if len(wav_parts) == 1:
-            combined_wav = wav_parts[0]
-        else:
-            pcm_buf = io.BytesIO()
-            params = None
-            for part in wav_parts:
-                try:
-                    with wave.open(io.BytesIO(part), "rb") as wf:
-                        if params is None:
-                            params = wf.getparams()
-                        pcm_buf.write(wf.readframes(wf.getnframes()))
-                except Exception:
-                    continue
-            if params is not None and pcm_buf.tell() > 0:
-                out_buf = io.BytesIO()
-                with wave.open(out_buf, "wb") as out_wf:
-                    out_wf.setparams(params)
-                    out_wf.writeframes(pcm_buf.getvalue())
-                combined_wav = out_buf.getvalue()
-            else:
-                combined_wav = wav_parts[0]
-
-        frames = extract_lipsync_frames(
-            combined_wav,
-            fps=self.settings.lipsync_fps,
-        )
-        total_frames = len(frames)
-        audio_b64 = base64.b64encode(combined_wav).decode("ascii")
+            payload: dict[str, Any] = {
+                "type": "speak" if idx == 0 else "speak_chunk",
+                "speech_id": speech_id,
+                "ui_status": ui_status,
+                "post_ui_status": post_ui_status,
+                "eye_expression": eye_expression,
+                "spoken_text": spoken_text if idx == 0 else chunk_text,
+                "speech_text": chunk_text,
+                "audio_wav_b64": base64.b64encode(speech.wav_bytes).decode("ascii"),
+                "tts_voice": speech.voice,
+                "duration_seconds": speech.duration_seconds,
+                "chunk_index": idx,
+                "chunk_count": total_chunks,
+                "is_final_chunk": idx == total_chunks - 1,
+                "lipsync_frames": [
+                    {"t": f.timestamp_ms, "amp": f.amplitude, "viseme": f.viseme}
+                    for f in frames
+                ],
+                "active_user": self.state_machine.context.active_user.name
+                if self.state_machine.context.active_user else None,
+                "session_active": self.state_machine.context.is_active,
+                "telemetry": self.get_telemetry_snapshot(),
+            }
+            if ai_response is not None and idx == 0:
+                payload.update({
+                    "offer_lollipop": ai_response.offer_lollipop,
+                    "show_rating": ai_response.show_rating,
+                    "results_summary": ai_response.results_summary,
+                    "training_or_care_steps": ai_response.training_or_care_steps,
+                    "injured_region": ai_response.injured_region,
+                    "injury_severity": ai_response.injury_severity,
+                })
+            if search_links and idx == 0:
+                payload["search_links"] = search_links
+            if speech_id != self._speech_seq:
+                return
+            await self._push_tablet(payload)
 
         await self._push_admin({
             "type": "admin_pipeline",
@@ -993,54 +1133,18 @@ class HugoOrchestrator:
             "detail": f"{total_dur:.2f}s audio · {total_frames} frames @ {self.settings.lipsync_fps}fps",
         })
 
-        payload: dict[str, Any] = {
-            "type": "speak",
-            "speech_id": speech_id,
-            "ui_status": ui_status,
-            "post_ui_status": post_ui_status,
-            "eye_expression": eye_expression,
-            "spoken_text": spoken_text,
-            "audio_wav_b64": audio_b64,
-            "duration_seconds": total_dur,
-            "chunk_index": 0,
-            "chunk_count": 1,
-            "is_final_chunk": True,
-            "lipsync_frames": [
-                {"t": f.timestamp_ms, "amp": f.amplitude, "viseme": f.viseme}
-                for f in frames
-            ],
-            "active_user": (
-                self.state_machine.context.active_user.name
-                if self.state_machine.context.active_user
-                else None
-            ),
-            "session_active": self.state_machine.context.is_active,
-            "telemetry": self.get_telemetry_snapshot(),
-        }
-        if ai_response is not None:
-            payload.update(
-                {
-                    "offer_lollipop": ai_response.offer_lollipop,
-                    "show_rating": ai_response.show_rating,
-                    "results_summary": ai_response.results_summary,
-                    "training_or_care_steps": ai_response.training_or_care_steps,
-                    "injured_region": ai_response.injured_region,
-                    "injury_severity": ai_response.injury_severity,
-                }
-            )
+        async def finish_lipsync() -> None:
+            try:
+                await self.arduino.stream_lipsync(ui_status, lip_frames, fps=self.settings.lipsync_fps)
+                if speech_id == self._speech_seq:
+                    await self.arduino.send_led_state(post_ui_status, 0.0)
+                    self.state_machine.context.ui_state = UIState(post_ui_status)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Lip-sync playback failed")
 
-        await self._push_tablet(payload)
-        self._speak_task = asyncio.create_task(
-            self.arduino.stream_lipsync(ui_status, frames, fps=self.settings.lipsync_fps),
-            name="arduino-lipsync",
-        )
-        try:
-            await self._speak_task
-        except asyncio.CancelledError:
-            await self.arduino.send_led_state(UIState.LISTENING.value, 0.0)
-            return
-        finally:
-            self._speak_task = None
+        self._speak_task = asyncio.create_task(finish_lipsync(), name="arduino-lipsync")
 
         await self._emit_trace({
             "kind": "TTS_AND_LIPSYNC",
@@ -1053,5 +1157,5 @@ class HugoOrchestrator:
             "post_ui_status": post_ui_status,
             "spoken_text": spoken_text,
         })
-        await self.arduino.send_led_state(post_ui_status, 0.0)
-        self.state_machine.context.ui_state = UIState(post_ui_status)
+        # Audio completion is reported by the tablet. Do not block event processing
+        # on the much longer hardware lip-sync animation.

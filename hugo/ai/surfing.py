@@ -40,7 +40,7 @@ class WebSurfer:
         self._search_model = search_model
         self._timeout = timeout_seconds
 
-    async def surf(self, user_utterance: str) -> str:
+    async def surf(self, user_utterance: str, *, doctor_search: bool = False) -> str:
         """Query Hack Club AI for live web search results and return a concise summary."""
         import httpx
 
@@ -50,15 +50,23 @@ class WebSurfer:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
+        system_prompt = (
+            "You are a factual web search assistant. Return a concise, accurate summary of current information."
+        )
+        if doctor_search:
+            system_prompt = (
+                "Find current doctors, clinics, and primary-care providers for the requested area. "
+                "Return up to five real provider names, addresses, specialties, and official provider "
+                "or appointment pages when verified. Never invent listings, URLs, hours, or availability. "
+                "State clearly when details could not be verified. Do not book, call, message, or submit forms."
+            )
+
         payload = {
             "model": self._search_model,
             "messages": [
                 {
                     "role": "system",
-                    "content": (
-                        "You are a factual web search assistant. Return a concise, "
-                        "accurate summary of current information for the user's query."
-                    ),
+                    "content": system_prompt,
                 },
                 {"role": "user", "content": query},
             ],
@@ -76,10 +84,18 @@ class WebSurfer:
                 .get("content", "")
                 .strip()
             )
+            citations = body.get("citations", [])
+            if isinstance(citations, list):
+                sources = [str(url).strip() for url in citations if str(url).strip().startswith("https://")]
+                if sources:
+                    text = f"{text}\n\nSources:\n" + "\n".join(dict.fromkeys(sources))
             if text:
                 return text
         except Exception as exc:
             logger.warning("Web surfing lookup failed for %r: %s", query, exc)
+
+        if doctor_search:
+            return ""
 
         # Fallback: live Google News RSS headlines so "today's news" always works
         try:

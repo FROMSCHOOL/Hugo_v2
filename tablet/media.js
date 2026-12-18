@@ -17,6 +17,7 @@
   let micMeterRaf = null;
   let lipsyncTimers = [];
   let currentAudio = null;
+  let currentUtterance = null;
   let currentAudioUrl = null;
   let currentOnFinished = null;
   let audioQueue = [];
@@ -39,6 +40,9 @@
       }
       if (fromGesture || audioCtx.state === "running") {
         audioUnlocked = true;
+      }
+      if (fromGesture && currentAudio && currentAudio.paused) {
+        currentAudio.play().catch(() => {});
       }
     } catch (err) {
       // Ignore if AudioContext is unavailable
@@ -399,6 +403,7 @@
     clearLipSyncTimers();
     audioQueue = [];
     streamEnded = true;
+    activeSpeechId = null;
     if (currentAudio) {
       try {
         currentAudio.pause();
@@ -407,6 +412,10 @@
         // Ignore
       }
       currentAudio = null;
+    }
+    if (currentUtterance) {
+      currentUtterance = null;
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
     }
     if (currentAudioUrl) {
       URL.revokeObjectURL(currentAudioUrl);
@@ -419,9 +428,9 @@
   }
 
   function _playNextQueuedChunk() {
-    if (currentAudio || audioQueue.length === 0) return;
+    if (currentAudio || currentUtterance || audioQueue.length === 0) return;
     const item = audioQueue.shift();
-    if (!item || !item.wavB64) {
+    if (!item || (!item.wavB64 && !item.text)) {
       if (item && item.isFinal) {
         const cb = currentOnFinished;
         currentOnFinished = null;
@@ -430,6 +439,46 @@
       } else {
         _playNextQueuedChunk();
       }
+      return;
+    }
+
+    if (item.text) {
+      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+        if (item.isFinal) {
+          const cb = currentOnFinished;
+          currentOnFinished = null;
+          resumeRecognitionAfterSpeech();
+          if (cb) cb();
+        }
+        return;
+      }
+      clearLipSyncTimers();
+      if (Array.isArray(item.lipsyncFrames)) {
+        item.lipsyncFrames.forEach((frame) => {
+          const id = setTimeout(() => {
+            if (window.HugoOrb) window.HugoOrb.setVocalAmplitude(frame.amp);
+          }, frame.t || 0);
+          lipsyncTimers.push(id);
+        });
+      }
+      const utterance = new SpeechSynthesisUtterance(item.text);
+      currentUtterance = utterance;
+      const finishText = () => {
+        if (currentUtterance !== utterance) return;
+        currentUtterance = null;
+        clearLipSyncTimers();
+        if (audioQueue.length > 0) {
+          _playNextQueuedChunk();
+        } else if (item.isFinal || streamEnded) {
+          const cb = currentOnFinished;
+          currentOnFinished = null;
+          resumeRecognitionAfterSpeech();
+          if (cb) cb();
+        }
+      };
+      utterance.onend = finishText;
+      utterance.onerror = finishText;
+      window.speechSynthesis.speak(utterance);
       return;
     }
 
@@ -477,10 +526,12 @@
     audio.addEventListener("ended", finishChunk);
     audio.play().catch((err) => {
       console.warn("Audio autoplay blocked until user gesture:", err);
-      if (audioBlockedHandler && (err.name === "NotAllowedError" || !audioUnlocked)) {
+      const blocked = err.name === "NotAllowedError" || !audioUnlocked;
+      if (audioBlockedHandler && blocked) {
         audioBlockedHandler();
       }
-      finishChunk();
+      // Keep blocked audio pending so a user gesture can retry this sentence.
+      if (!blocked) finishChunk();
     });
   }
 
@@ -491,6 +542,10 @@
     if (currentAudio) {
       try { currentAudio.pause(); } catch (err) {}
       currentAudio = null;
+    }
+    if (currentUtterance) {
+      currentUtterance = null;
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
     }
     if (currentAudioUrl) {
       URL.revokeObjectURL(currentAudioUrl);
@@ -510,7 +565,7 @@
   }
 
   function enqueueSpeechChunk(wavB64, lipsyncFrames, isFinalChunk, onFinished, speechId = null) {
-    if (speechId != null && activeSpeechId != null && speechId !== activeSpeechId) {
+    if (speechId != null && speechId !== activeSpeechId) {
       return;
     }
     if (muted) {
@@ -520,6 +575,47 @@
     if (onFinished) currentOnFinished = onFinished;
     if (isFinalChunk) streamEnded = true;
     audioQueue.push({ wavB64, lipsyncFrames, isFinal: Boolean(isFinalChunk) });
+    _playNextQueuedChunk();
+  }
+
+  function playSpeechText(text, lipsyncFrames, onFinished, isFinalChunk = true, speechId = null) {
+    clearLipSyncTimers();
+    audioQueue = [];
+    activeSpeechId = speechId;
+    if (currentAudio) {
+      try { currentAudio.pause(); } catch (err) {}
+      currentAudio = null;
+    }
+    if (currentAudioUrl) {
+      URL.revokeObjectURL(currentAudioUrl);
+      currentAudioUrl = null;
+    }
+    if (currentUtterance && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      currentUtterance = null;
+    }
+    if (!text || muted) {
+      if (isFinalChunk && onFinished) onFinished();
+      return;
+    }
+    pauseRecognitionForSpeech();
+    streamEnded = Boolean(isFinalChunk);
+    currentOnFinished = onFinished || null;
+    const cleanText = String(text).replace(/\[(?:chuckle|sigh|laugh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, "").replace(/\s+/g, " ").trim();
+    audioQueue.push({ text: cleanText, lipsyncFrames, isFinal: Boolean(isFinalChunk) });
+    _playNextQueuedChunk();
+  }
+
+  function enqueueSpeechText(text, lipsyncFrames, isFinalChunk, onFinished, speechId = null) {
+    if (speechId != null && speechId !== activeSpeechId) return;
+    if (muted) {
+      if (isFinalChunk && onFinished) onFinished();
+      return;
+    }
+    if (onFinished) currentOnFinished = onFinished;
+    if (isFinalChunk) streamEnded = true;
+    const cleanText = String(text || "").replace(/\[(?:chuckle|sigh|laugh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, "").replace(/\s+/g, " ").trim();
+    audioQueue.push({ text: cleanText, lipsyncFrames, isFinal: Boolean(isFinalChunk) });
     _playNextQueuedChunk();
   }
 
@@ -540,6 +636,8 @@
     isSpeechRecognitionSupported: () => Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
     playSpeechAudio,
     enqueueSpeechChunk,
+    playSpeechText,
+    enqueueSpeechText,
     stopSpeechAudio,
     onAudioBlocked(fn) {
       audioBlockedHandler = fn;

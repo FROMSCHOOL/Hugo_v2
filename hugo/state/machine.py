@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import uuid
@@ -63,7 +64,15 @@ _COMFORT_KEYWORDS = re.compile(
 
 _SURF_KEYWORDS = re.compile(
     r"\b(search|look up|lookup|google|what is the latest|current|today|weather|"
-    r"news|price|how to|symptoms of|side effects|nearest|who won)\b",
+    r"news|price|how to|symptoms of|side effects|nearest|who won|doctor|physician|"
+    r"clinic|dentist|gp|medical center)\b",
+    re.I,
+)
+_DOCTOR_SEARCH = re.compile(
+    r"\b(doctor|physician|gp|clinic|dentist|pediatrician|dermatologist|"
+    r"cardiologist|urgent care|medical center|optometrist|ophthalmologist|"
+    r"orthopedist|orthopedic|neurologist|psychiatrist|psychologist|gynecologist|"
+    r"obgyn|urologist|oncologist|surgeon|ent specialist|physical therapist)\b",
     re.I,
 )
 
@@ -82,7 +91,27 @@ def detect_comfort_intent(text: str) -> bool:
 
 def detect_surfing_intent(text: str) -> bool:
     """Return True if the utterance likely requires live web search/lookup."""
-    return bool(_SURF_KEYWORDS.search(text))
+    return bool(_SURF_KEYWORDS.search(text) or detect_doctor_search_intent(text))
+
+
+def detect_doctor_search_intent(text: str) -> bool:
+    """Identify requests to find a doctor or local medical provider."""
+    return bool(_DOCTOR_SEARCH.search(text))
+
+
+def _validated_user_location(value: Any) -> dict[str, float] | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        latitude = float(value.get("latitude"))
+        longitude = float(value.get("longitude"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(latitude) and math.isfinite(longitude)):
+        return None
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        return None
+    return {"latitude": latitude, "longitude": longitude}
 
 
 @dataclass(slots=True)
@@ -142,6 +171,8 @@ class RoutingDecision:
     show_rating: bool = False
     anomaly_summary: str = ""
     spoken_override: str = ""
+    doctor_search: bool = False
+    user_location: dict[str, float] | None = None
 
 
 class CareStateMachine:
@@ -179,21 +210,12 @@ class CareStateMachine:
                     eye_expression=self.context.eye_expression,
                 )
 
-            # Anomaly / out-of-range -> ALERT_CHECK -> AI Reasoning
-            self.context.start()
-            self.context.care_mode = CareMode.ALERT_CHECK
-            self.context.ui_state = UIState.ALERT_CHECK
-            self.context.eye_expression = EyeExpression.ALERT
+            # Background readings are recorded but never initiate a medical check-in.
             return RoutingDecision(
-                action="ai_reason",
-                ui_state=UIState.ALERT_CHECK,
-                eye_expression=EyeExpression.ALERT,
-                prompt_text=(
-                    f"Scheduled sensor check detected an anomaly: {report.summary}. "
-                    "Please check in gently with the user."
-                ),
+                action="silent_log",
+                ui_state=self.context.ui_state,
+                eye_expression=self.context.eye_expression,
                 anomaly_summary=report.summary,
-                show_rating=True,
             )
 
         # 2. Check for Session Close Gate confirmation first if session is active
@@ -271,7 +293,10 @@ class CareStateMachine:
                     action="ai_reason",
                     ui_state=UIState.THINKING,
                     eye_expression=EyeExpression.HAPPY,
-                    prompt_text=f"My name is {profile.name}. I just introduced myself.",
+                    prompt_text=(
+                        f"The user just told you their name is {profile.name}. "
+                        "Acknowledge their name warmly without introducing yourself again."
+                    ),
                 )
             return RoutingDecision(
                 action="onboard_prompt",
@@ -376,14 +401,14 @@ class CareStateMachine:
             self.context.ui_state = UIState.LOLLIPOP_MODE
             self.context.eye_expression = EyeExpression.CARING
             self.context.offer_lollipop = True
-            self.context.show_rating = True
+            self.context.show_rating = False
             return RoutingDecision(
                 action="ai_reason",
                 ui_state=UIState.LOLLIPOP_MODE,
                 eye_expression=EyeExpression.CARING,
                 prompt_text=utterance,
                 offer_lollipop=True,
-                show_rating=True,
+                show_rating=False,
             )
 
         if utterance and detect_surfing_intent(utterance):
@@ -396,6 +421,8 @@ class CareStateMachine:
                 eye_expression=EyeExpression.ATTENTIVE,
                 prompt_text=utterance,
                 needs_surfing=True,
+                doctor_search=detect_doctor_search_intent(utterance),
+                user_location=_validated_user_location(payload.get("location")),
             )
 
         effective_prompt = utterance or "Hello Hugo, I just walked up to you."

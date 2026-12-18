@@ -13,10 +13,38 @@
       background: #050912;
       overflow: hidden;
     }
+    #doctor-search-links {
+      position: fixed;
+      z-index: 10;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      width: min(92vw, 560px);
+      max-height: 45vh;
+      overflow: auto;
+      box-sizing: border-box;
+      padding: 18px 22px;
+      color: #e8f1ff;
+      background: rgba(8, 18, 34, 0.96);
+      border: 1px solid rgba(117, 183, 255, 0.42);
+      border-radius: 16px;
+      font: 15px/1.5 system-ui, sans-serif;
+      box-shadow: 0 12px 42px rgba(0, 0, 0, 0.42);
+    }
+    #doctor-search-links[hidden] { display: none; }
+    #doctor-search-links h2 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; }
+    #doctor-search-links ul { margin: 0; padding-left: 20px; }
+    #doctor-search-links a { color: #8fc7ff; overflow-wrap: anywhere; }
+    #doctor-search-links p { margin: 12px 0 0; color: #aabbd0; font-size: 12px; }
   </style>
 </head>
 <body>
   <video id="tablet-camera" autoplay playsinline muted style="display:none;"></video>
+  <section id="doctor-search-links" aria-live="polite" hidden>
+    <h2>DOCTOR SEARCH RESULTS</h2>
+    <ul id="doctor-search-links-list"></ul>
+    <p>Tap a provider page to open it. Hugo does not book appointments.</p>
+  </section>
   <script src="/static/media.js"></script>
   <script>
     (function () {
@@ -27,15 +55,63 @@
         if (window.HugoMedia.isSpeechRecognitionSupported() && !window.HugoMedia.isListening()) {
           window.HugoMedia.startListening({
             onFinal(text) {
-              window.HugoMedia.sendJson({ type: "user_speech", text });
+              const send = (location) => window.HugoMedia.sendJson({
+                type: "user_speech",
+                text,
+                ...(location ? { location } : {}),
+              });
+              const asksNearbyDoctor =
+                /\b(doctor|physician|gp|clinic|dentist|pediatrician|dermatologist|cardiologist|urgent care|optometrist|ophthalmologist|orthopedist|neurologist|psychiatrist|gynecologist|urologist)\b/i.test(text)
+                && /\b(near me|nearby|closest)\b/i.test(text);
+              if (asksNearbyDoctor && window.isSecureContext && navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                  (position) => send({
+                    latitude: position.coords.latitude,
+                    longitude: position.coords.longitude,
+                  }),
+                  () => send(null),
+                  { enableHighAccuracy: false, maximumAge: 120000, timeout: 8000 }
+                );
+              } else {
+                send(null);
+              }
             },
           });
         }
       }
 
+      function showDoctorLinks(links) {
+        const panel = document.getElementById("doctor-search-links");
+        const list = document.getElementById("doctor-search-links-list");
+        list.replaceChildren();
+        (Array.isArray(links) ? links : []).forEach((item) => {
+          try {
+            const url = new URL(String(item.url || ""));
+            if (url.protocol !== "https:") return;
+            const row = document.createElement("li");
+            const link = document.createElement("a");
+            link.href = url.href;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = String(item.title || url.hostname).slice(0, 120);
+            row.appendChild(link);
+            list.appendChild(row);
+          } catch (_error) {
+            // Ignore invalid provider URLs.
+          }
+        });
+        panel.hidden = list.children.length === 0;
+      }
+
       window.HugoMedia.onMessage((msg) => {
         if (msg.type === "speak" && msg.audio_wav_b64) {
           window.HugoMedia.playSpeechAudio(msg.audio_wav_b64, msg.lipsync_frames);
+        }
+        if (msg.type === "speak" && msg.search_links) {
+          showDoctorLinks(msg.search_links);
+        }
+        if (msg.type === "speak_preview") {
+          showDoctorLinks([]);
         }
       });
 

@@ -29,6 +29,8 @@
   const hudTrend = document.getElementById("hud-trend");
   const hudSafety = document.getElementById("hud-safety");
   const hudSymptoms = document.getElementById("hud-symptoms");
+  const searchLinksCard = document.getElementById("search-links-card");
+  const searchLinksList = document.getElementById("search-links-list");
 
   const ratingCard = document.getElementById("rating-card");
   const ratingSaved = document.getElementById("rating-saved");
@@ -44,6 +46,7 @@
   let selectedSatisfaction = 5;
   let userPausedLive = false;
   let camMicStarted = false;
+  let pendingDoctorRedirect = "";
   const tempHistory = [];
 
   const STATE_DISPLAY_LABELS = {
@@ -194,13 +197,68 @@
     trainingCard.classList.remove("hidden");
   }
 
+  function renderSearchLinks(links) {
+    if (!searchLinksCard || !searchLinksList) return "";
+    searchLinksList.replaceChildren();
+    const safeLinks = Array.isArray(links) ? links : [];
+    let firstSafeUrl = "";
+    safeLinks.forEach((item) => {
+      try {
+        const url = new URL(String(item.url || ""));
+        if (url.protocol !== "https:") return;
+        if (!firstSafeUrl) firstSafeUrl = url.href;
+        const li = document.createElement("li");
+        const anchor = document.createElement("a");
+        anchor.href = url.href;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        anchor.textContent = String(item.title || url.hostname).slice(0, 120);
+        li.appendChild(anchor);
+        searchLinksList.appendChild(li);
+      } catch (_err) {
+        // Ignore malformed or unsafe search results.
+      }
+    });
+    searchLinksCard.classList.toggle("hidden", searchLinksList.children.length === 0);
+    return firstSafeUrl;
+  }
+
   function submitUserSpeech(text) {
     const cleaned = String(text || "").trim();
     if (!cleaned) return;
     if (window.HugoMedia && window.HugoMedia.setAwaitingReply) {
       window.HugoMedia.setAwaitingReply(true);
     }
-    window.HugoMedia.sendJson({ type: "user_speech", text: cleaned });
+    const send = (location) => window.HugoMedia.sendJson({
+      type: "user_speech",
+      text: cleaned,
+      ...(location ? { location } : {}),
+    });
+    if (/\b(doctor|physician|gp|clinic|dentist|pediatrician|dermatologist|cardiologist|urgent care)\b/i.test(cleaned)
+        && /\b(near me|nearby|closest)\b/i.test(cleaned)
+        && window.isSecureContext
+        && navigator.geolocation) {
+      if (liveInterim) {
+        liveInterim.textContent = "Hugo is asking for permission to use your location…";
+        liveInterim.classList.remove("hidden");
+      }
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          if (liveInterim) liveInterim.classList.add("hidden");
+          send({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          });
+        },
+        () => {
+          if (liveInterim) liveInterim.classList.add("hidden");
+          send(null);
+        },
+        { enableHighAccuracy: false, maximumAge: 120000, timeout: 8000 }
+      );
+      return;
+    }
+    send(null);
   }
 
   function handleServerMessage(msg) {
@@ -258,6 +316,8 @@
     }
 
     if (msg.type === "speak_preview") {
+      pendingDoctorRedirect = "";
+      renderSearchLinks([]);
       setUIStatus(msg.ui_status || "SPEAKING");
       const cleanSpoken = stripTtsTags(msg.spoken_text);
       if (spokenCaption && cleanSpoken) {
@@ -274,6 +334,7 @@
     }
 
     if (msg.type === "speak") {
+      if (msg.search_links) pendingDoctorRedirect = renderSearchLinks(msg.search_links);
       setUIStatus(msg.ui_status || "SPEAKING");
       const cleanSpoken = stripTtsTags(msg.spoken_text);
       const cleanSummary = stripTtsTags(msg.results_summary);
@@ -325,8 +386,12 @@
         setSessionActive(true);
       }
 
-      window.HugoMedia.playSpeechAudio(
-        msg.audio_wav_b64,
+      const playReply = msg.tts_voice === "mock"
+        ? window.HugoMedia.playSpeechText
+        : window.HugoMedia.playSpeechAudio;
+      playReply.call(
+        window.HugoMedia,
+        msg.tts_voice === "mock" ? msg.speech_text : msg.audio_wav_b64,
         msg.lipsync_frames,
         () => {
           const next = msg.post_ui_status || (window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
@@ -337,6 +402,11 @@
           if (hudBadge && hudBadge.textContent === "ACTIVE") {
             hudBadge.textContent = "READY";
           }
+          if (msg.is_final_chunk !== false && pendingDoctorRedirect) {
+            const destination = pendingDoctorRedirect;
+            pendingDoctorRedirect = "";
+            window.location.assign(destination);
+          }
         },
         msg.is_final_chunk !== false,
         msg.speech_id ?? null
@@ -345,8 +415,12 @@
     }
 
     if (msg.type === "speak_chunk") {
-      window.HugoMedia.enqueueSpeechChunk(
-        msg.audio_wav_b64,
+      const enqueueReply = msg.tts_voice === "mock"
+        ? window.HugoMedia.enqueueSpeechText
+        : window.HugoMedia.enqueueSpeechChunk;
+      enqueueReply.call(
+        window.HugoMedia,
+        msg.tts_voice === "mock" ? msg.speech_text : msg.audio_wav_b64,
         msg.lipsync_frames,
         Boolean(msg.is_final_chunk),
         () => {
@@ -354,6 +428,11 @@
           setUIStatus(next);
           if (next === "LISTENING" && !window.HugoMedia.isListening()) {
             ensureAutoLiveStarted();
+          }
+          if (msg.is_final_chunk && pendingDoctorRedirect) {
+            const destination = pendingDoctorRedirect;
+            pendingDoctorRedirect = "";
+            window.location.assign(destination);
           }
         },
         msg.speech_id ?? null
