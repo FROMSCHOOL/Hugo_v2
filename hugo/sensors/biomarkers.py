@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import joblib
 import numpy as np
 
 _SENSOR_CLASSES = ("normal", "elevated_stress", "air_voc_alert")
@@ -142,100 +143,108 @@ def estimate_stress_biomarkers(readings: dict[str, Any]) -> SoftwareBiomarkerRep
     )
 
 
-def predict_respiratory_and_cough_risk(
-    readings: dict[str, Any],
-    *,
-    cough_detected: bool = False,
-    fever_screen_flag: bool = False,
-) -> dict[str, Any]:
-    """Predict cough/respiratory irritation risk from room temp, humidity, MQ-135, mic cough, and camera flush."""
-    temp = readings.get("temp_c")
-    hum = readings.get("humidity_pct")
-    mq = readings.get("mq135_raw")
+_COUGH_MODEL_PATH = _MODELS_DIR / "cough_classifier.joblib"
+_COUGH_MODEL: Any = None
+_COUGH_MODEL_CHECKED = False
 
-    score = 10.0
-    triggers: list[str] = []
 
-    if temp is not None and float(temp) > 0.0:
-        t_v = float(temp)
-        if t_v < 16.0:
-            score += 28.0
-            triggers.append(f"Cold room air ({t_v:.1f}°C) can trigger airway/cough irritation")
-        elif t_v < 20.0:
-            score += 14.0
-            triggers.append(f"Cool room air ({t_v:.1f}°C)")
-        elif t_v > 33.0:
-            score += 12.0
-            triggers.append(f"Warm room air ({t_v:.1f}°C)")
+def _get_cough_model() -> Any:
+    global _COUGH_MODEL, _COUGH_MODEL_CHECKED
+    if _COUGH_MODEL_CHECKED:
+        return _COUGH_MODEL
+    _COUGH_MODEL_CHECKED = True
+    if _COUGH_MODEL_PATH.exists():
+        try:
+            _COUGH_MODEL = joblib.load(_COUGH_MODEL_PATH)
+        except Exception:
+            _COUGH_MODEL = None
+    return _COUGH_MODEL
 
-    if hum is not None and float(hum) > 0.0:
-        h_v = float(hum)
-        if h_v < 30.0:
-            score += 22.0
-            triggers.append(f"Dry room air ({h_v:.0f}% humidity) dries throat/airways")
-        elif h_v > 75.0:
-            score += 16.0
-            triggers.append(f"High humidity ({h_v:.0f}%) may aggravate congestion/allergens")
 
-    if mq is not None:
-        mq_v = float(mq)
-        if mq_v >= 650.0:
-            score += 35.0
-            triggers.append(f"Poor air quality / irritants (MQ-135 {mq_v:.0f})")
-        elif mq_v >= 420.0:
-            score += 18.0
-            triggers.append(f"Moderate air irritants (MQ-135 {mq_v:.0f})")
+def extract_cough_features(samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+    """Extract 24-dim time/spectral acoustic features for cough vs speech/noise classification."""
+    if samples.size == 0:
+        return np.zeros(24, dtype=np.float32)
+    x = samples.astype(np.float32)
+    if sample_rate != 16000 and x.size > 16:
+        new_len = max(16, int(round(x.size * (16000.0 / float(sample_rate)))))
+        x = np.interp(
+            np.linspace(0.0, 1.0, new_len, endpoint=False),
+            np.linspace(0.0, 1.0, x.size, endpoint=False),
+            x,
+        ).astype(np.float32)
 
-    if cough_detected:
-        score += 30.0
-        triggers.append("Acoustic cough sound detected on microphone")
-    if fever_screen_flag:
-        score += 15.0
-        triggers.append("Facial flush indicator detected on camera")
+    rms = float(np.sqrt(np.mean(x * x)))
+    peak = float(np.max(np.abs(x)))
+    crest = peak / max(1e-5, rms)
+    zcr = float(np.mean(np.abs(np.diff(np.signbit(x))))) if x.size > 1 else 0.0
 
-    score = round(min(100.0, score), 1)
-    if score >= 60.0:
-        level = "HIGH"
-    elif score >= 35.0:
-        level = "MODERATE"
-    else:
-        level = "LOW"
+    # 25ms frame energy envelope
+    hop = 400
+    n_frames = max(1, x.size // hop)
+    frames = x[: n_frames * hop].reshape(n_frames, hop)
+    frame_rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-10)
+    med_rms = float(np.median(frame_rms))
+    attack_ratio = float(np.max(frame_rms)) / max(1e-5, med_rms)
+    burst_fraction = float(np.mean(frame_rms > (2.5 * max(1e-4, med_rms))))
 
-    if triggers:
-        summary = f"{level} cough/respiratory risk ({int(score)}%): " + "; ".join(triggers)
-    else:
-        summary = f"{level} cough/respiratory risk ({int(score)}%): room climate and air quality are comfortable for breathing."
+    # Spectral features via FFT
+    win = np.hanning(x.size).astype(np.float32)
+    mag = np.abs(np.fft.rfft(x * win)) + 1e-8
+    freqs = np.fft.rfftfreq(x.size, d=1.0 / 16000.0)
+    mag_sum = float(np.sum(mag))
+    centroid = float(np.sum(freqs * mag) / max(1e-8, mag_sum)) / 8000.0
+    geo_mean = float(np.exp(np.mean(np.log(mag))))
+    flatness = geo_mean / max(1e-8, float(np.mean(mag)))
 
-    return {
-        "cough_risk_score": score,
-        "cough_risk_level": level,
-        "predicted_triggers": triggers,
-        "cough_prediction_summary": summary,
-    }
+    # 16 equal-width spectral band log-energies (0 - 8000 Hz)
+    bins = np.array_split(mag, 16)
+    band_energies = np.array([float(np.log1p(np.mean(b * b))) for b in bins], dtype=np.float32)
+    band_norm = band_energies / max(1e-5, float(np.linalg.norm(band_energies)))
+
+    scalars = np.array(
+        [rms, peak, crest / 15.0, zcr, min(attack_ratio / 10.0, 2.0), burst_fraction, centroid, flatness],
+        dtype=np.float32,
+    )
+    return np.concatenate([scalars, band_norm])
 
 
 def detect_cough_from_wav(wav_bytes: bytes) -> bool:
-    """Detect sharp percussive cough-like acoustic bursts (high crest factor + short high-energy burst)."""
+    """Detect cough from WAV audio using trained ML classifier + acoustic burst guard."""
     if not wav_bytes or len(wav_bytes) < 64:
         return False
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             raw = wf.readframes(wf.getnframes())
             sampwidth = wf.getsampwidth()
+            sr = wf.getframerate()
+            n_ch = wf.getnchannels()
     except Exception:
         return False
     if sampwidth != 2 or not raw:
         return False
 
     samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if n_ch > 1:
+        samples = samples.reshape(-1, n_ch).mean(axis=1)
     if samples.size < 1600:
         return False
     rms = float(np.sqrt(np.mean(samples * samples)))
     peak = float(np.max(np.abs(samples)))
-    if rms < 0.02:
+    if rms < 0.015 or peak < 0.12:
         return False
+
     crest = peak / max(1e-5, rms)
-    # Coughs produce sharp impulse spikes (high crest factor) compared to steady speech
+    model = _get_cough_model()
+    if model is not None:
+        try:
+            feat = extract_cough_features(samples, sr).reshape(1, -1)
+            prob = float(model.predict_proba(feat)[0][1])
+            if prob >= 0.60:
+                return True
+        except Exception:
+            pass
+
     return crest >= 6.8 and peak >= 0.35
 
 
