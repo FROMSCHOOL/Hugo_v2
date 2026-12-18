@@ -165,6 +165,7 @@
     onInterim: null,
     onFinal: null,
     onStatusChange: null,
+    onHearing: null,
   };
 
   function notifyListenStatus(active, errorMsg) {
@@ -240,10 +241,12 @@
     const durationMs = performance.now() - vadSpeechStartMs;
     const chunks = vadChunks;
     vadChunks = [];
-    if (durationMs < 240 || chunks.length === 0) {
+    if (durationMs < 300 || chunks.length === 0) {
+      if (listenCallbacks.onHearing) listenCallbacks.onHearing(false);
       if (listenCallbacks.onInterim) listenCallbacks.onInterim("");
       return;
     }
+    if (listenCallbacks.onHearing) listenCallbacks.onHearing(false);
     if (listenCallbacks.onInterim) listenCallbacks.onInterim("Transcribing…");
     const rate = audioCtx ? audioCtx.sampleRate : 48000;
     const wavB64 = encodeWav16k(chunks, rate);
@@ -289,6 +292,7 @@
           vadLastVoiceMs = now;
           vadChunks = vadPreRoll.slice();
           vadPreRoll = [];
+          if (listenCallbacks.onHearing) listenCallbacks.onHearing(true);
           if (listenCallbacks.onInterim) listenCallbacks.onInterim("Listening…");
         }
       } else {
@@ -296,7 +300,7 @@
         if (rms > 0.012) {
           vadLastVoiceMs = now;
         }
-        if (now - vadLastVoiceMs > 650 || now - vadSpeechStartMs > 12000) {
+        if (now - vadLastVoiceMs > 700 || now - vadSpeechStartMs > 12000) {
           flushVadUtterance();
         }
       }

@@ -66,6 +66,21 @@
     if (hudBadge && (raw === "LISTENING" || raw === "IDLE") && hudBadge.textContent === "ACTIVE") {
       hudBadge.textContent = "READY";
     }
+    const micPill = document.getElementById("mic-pill");
+    const micLabel = document.getElementById("mic-pill-label");
+    if (micPill && micLabel && !userPausedLive) {
+      micPill.classList.remove("listening", "hearing", "thinking", "speaking", "off");
+      if (raw === "THINKING" || raw === "SURFING") {
+        micPill.classList.add("thinking");
+        micLabel.textContent = raw;
+      } else if (raw === "SPEAKING" || raw === "LOLLIPOP_MODE") {
+        micPill.classList.add("speaking");
+        micLabel.textContent = "SPEAKING";
+      } else {
+        micPill.classList.add("listening");
+        micLabel.textContent = raw === "IDLE" ? "LISTENING" : label;
+      }
+    }
   }
 
   function setSessionActive(active) {
@@ -321,6 +336,19 @@
         }
         submitUserSpeech(text);
       },
+      onHearing(active) {
+        const micPill = document.getElementById("mic-pill");
+        const micLabel = document.getElementById("mic-pill-label");
+        if (!micPill || !micLabel || userPausedLive) return;
+        micPill.classList.remove("listening", "hearing", "thinking", "speaking", "off");
+        if (active) {
+          micPill.classList.add("hearing");
+          micLabel.textContent = "HEARING YOU";
+        } else {
+          micPill.classList.add("listening");
+          micLabel.textContent = "LISTENING";
+        }
+      },
       onStatusChange(active, errorMsg) {
         if (errorMsg && audioBanner) {
           if (btnBannerAudio) btnBannerAudio.textContent = errorMsg;
@@ -351,6 +379,30 @@
         camMicStarted = false;
       });
     }
+  }
+
+  // Compact Corner Mic Pill Toggle (On = start VAD, Off = stop mic + stop any speech)
+  const micPillEl = document.getElementById("mic-pill");
+  const micPillLbl = document.getElementById("mic-pill-label");
+  if (micPillEl) {
+    micPillEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (window.HugoMedia.isListening()) {
+        userPausedLive = true;
+        window.HugoMedia.stopListening();
+        window.HugoMedia.stopSpeechAudio();
+        window.HugoMedia.sendJson({ type: "interrupt" });
+        micPillEl.classList.remove("listening", "hearing", "thinking", "speaking");
+        micPillEl.classList.add("off");
+        if (micPillLbl) micPillLbl.textContent = "MIC OFF";
+      } else {
+        userPausedLive = false;
+        micPillEl.classList.remove("off");
+        micPillEl.classList.add("listening");
+        if (micPillLbl) micPillLbl.textContent = "LISTENING";
+        ensureAutoLiveStarted(true);
+      }
+    });
   }
 
   // Auto-start Live Voice + Camera/Mic on load and on first user gesture

@@ -114,5 +114,9 @@ class OfflineSTTEngine:
                 vad_parameters={"min_silence_duration_ms": 300},
                 condition_on_previous_text=False,
             )
-            text = " ".join(seg.text.strip() for seg in segments).strip()
+            text = " ".join(
+                seg.text.strip()
+                for seg in segments
+                if getattr(seg, "no_speech_prob", 0.0) <= 0.6
+            ).strip()
         return text
