@@ -197,6 +197,9 @@
   function submitUserSpeech(text) {
     const cleaned = String(text || "").trim();
     if (!cleaned) return;
+    if (window.HugoMedia && window.HugoMedia.setAwaitingReply) {
+      window.HugoMedia.setAwaitingReply(true);
+    }
     window.HugoMedia.sendJson({ type: "user_speech", text: cleaned });
   }
 

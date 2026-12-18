@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import time
 import uuid
+import wave
 from collections import deque
 from typing import Any, Awaitable, Callable
 
@@ -31,7 +33,7 @@ from hugo.sensors.rppg_fer import RppgFerAnalyzer
 from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading, assess_safety_status
 from hugo.serial_bridge.bridge import ArduinoSerialBridge
 from hugo.server.log_buffer import get_live_log_buffer
-from hugo.state.machine import CareStateMachine, RoutingDecision, UIState
+from hugo.state.machine import CareStateMachine, EyeExpression, RoutingDecision, UIState
 from hugo.stt import OfflineSTTEngine
 from hugo.tts.engine import ChatterboxTurboEngine, split_sentences
 from hugo.tts.lipsync import extract_lipsync_frames
@@ -661,12 +663,17 @@ class HugoOrchestrator:
             if self._greeted_this_session:
                 if event.event_type == EventType.PROXIMITY_DETECTED:
                     return
-                await self._speak_and_sync(
-                    spoken_text="[chuckle] May I have your name so I can remember you?",
-                    eye_expression=decision.eye_expression.value,
-                    ui_status=UIState.SPEAKING.value,
-                    post_ui_status=UIState.ONBOARDING.value,
-                )
+                guest_text = str(event.payload.get("text") or decision.prompt_text or "").strip()
+                if guest_text:
+                    await self._run_ai_pipeline(
+                        RoutingDecision(
+                            action="ai_reason",
+                            ui_state=UIState.THINKING,
+                            eye_expression=EyeExpression.ATTENTIVE,
+                            prompt_text=guest_text,
+                            needs_surfing=decision.needs_surfing,
+                        )
+                    )
                 return
             self._greeted_this_session = True
             await self.arduino.send_arm_gesture("WAVE")
@@ -935,108 +942,105 @@ class HugoOrchestrator:
         })
 
         total_dur = 0.0
-        total_frames = 0
         last_voice = self.tts.voice
         last_sr = 24000
+        wav_parts: list[bytes] = []
 
-        try:
-            for idx, chunk_text in enumerate(chunks):
-                if speech_id != self._speech_seq:
-                    return
-                speech = await asyncio.to_thread(self.tts.synthesize, chunk_text)
-                if speech_id != self._speech_seq:
-                    return
+        for idx, chunk_text in enumerate(chunks):
+            if speech_id != self._speech_seq:
+                return
+            speech = await asyncio.to_thread(self.tts.synthesize, chunk_text)
+            if speech_id != self._speech_seq:
+                return
+            wav_parts.append(speech.wav_bytes)
+            total_dur += speech.duration_seconds
+            last_voice = speech.voice
+            last_sr = speech.sample_rate
 
-                frames = extract_lipsync_frames(
-                    speech.wav_bytes,
-                    fps=self.settings.lipsync_fps,
-                )
-                total_dur += speech.duration_seconds
-                total_frames += len(frames)
-                last_voice = speech.voice
-                last_sr = speech.sample_rate
-                audio_b64 = base64.b64encode(speech.wav_bytes).decode("ascii")
-                is_final = idx == total_chunks - 1
-
-                await self._push_admin({
-                    "type": "admin_pipeline",
-                    "stage": "tts",
-                    "status": (
-                        f"Done ({time.time() - t_start:.2f}s · {last_voice})"
-                        if is_final
-                        else f"Streaming {idx + 1}/{total_chunks} ({last_voice})…"
-                    ),
-                    "detail": f"{total_dur:.2f}s audio · {total_frames} frames @ {self.settings.lipsync_fps}fps",
-                })
-
-                if idx == 0:
-                    payload: dict[str, Any] = {
-                        "type": "speak",
-                        "speech_id": speech_id,
-                        "ui_status": ui_status,
-                        "post_ui_status": post_ui_status,
-                        "eye_expression": eye_expression,
-                        "spoken_text": spoken_text,
-                        "audio_wav_b64": audio_b64,
-                        "duration_seconds": speech.duration_seconds,
-                        "chunk_index": idx,
-                        "chunk_count": total_chunks,
-                        "is_final_chunk": is_final,
-                        "lipsync_frames": [
-                            {"t": f.timestamp_ms, "amp": f.amplitude, "viseme": f.viseme}
-                            for f in frames
-                        ],
-                        "active_user": (
-                            self.state_machine.context.active_user.name
-                            if self.state_machine.context.active_user
-                            else None
-                        ),
-                        "session_active": self.state_machine.context.is_active,
-                        "telemetry": self.get_telemetry_snapshot(),
-                    }
-                    if ai_response is not None:
-                        payload.update(
-                            {
-                                "offer_lollipop": ai_response.offer_lollipop,
-                                "show_rating": ai_response.show_rating,
-                                "results_summary": ai_response.results_summary,
-                                "training_or_care_steps": ai_response.training_or_care_steps,
-                                "injured_region": ai_response.injured_region,
-                                "injury_severity": ai_response.injury_severity,
-                            }
-                        )
-                else:
-                    payload = {
-                        "type": "speak_chunk",
-                        "speech_id": speech_id,
-                        "ui_status": ui_status,
-                        "post_ui_status": post_ui_status,
-                        "audio_wav_b64": audio_b64,
-                        "duration_seconds": speech.duration_seconds,
-                        "chunk_index": idx,
-                        "chunk_count": total_chunks,
-                        "is_final_chunk": is_final,
-                        "lipsync_frames": [
-                            {"t": f.timestamp_ms, "amp": f.amplitude, "viseme": f.viseme}
-                            for f in frames
-                        ],
-                    }
-
-                await self._push_tablet(payload)
-                self._speak_task = asyncio.create_task(
-                    self.arduino.stream_lipsync(ui_status, frames, fps=self.settings.lipsync_fps),
-                    name="arduino-lipsync",
-                )
+        if len(wav_parts) == 1:
+            combined_wav = wav_parts[0]
+        else:
+            pcm_buf = io.BytesIO()
+            params = None
+            for part in wav_parts:
                 try:
-                    await self._speak_task
-                except asyncio.CancelledError:
-                    await self.arduino.send_led_state(UIState.LISTENING.value, 0.0)
-                    return
-                finally:
-                    self._speak_task = None
+                    with wave.open(io.BytesIO(part), "rb") as wf:
+                        if params is None:
+                            params = wf.getparams()
+                        pcm_buf.write(wf.readframes(wf.getnframes()))
+                except Exception:
+                    continue
+            if params is not None and pcm_buf.tell() > 0:
+                out_buf = io.BytesIO()
+                with wave.open(out_buf, "wb") as out_wf:
+                    out_wf.setparams(params)
+                    out_wf.writeframes(pcm_buf.getvalue())
+                combined_wav = out_buf.getvalue()
+            else:
+                combined_wav = wav_parts[0]
+
+        frames = extract_lipsync_frames(
+            combined_wav,
+            fps=self.settings.lipsync_fps,
+        )
+        total_frames = len(frames)
+        audio_b64 = base64.b64encode(combined_wav).decode("ascii")
+
+        await self._push_admin({
+            "type": "admin_pipeline",
+            "stage": "tts",
+            "status": f"Done ({time.time() - t_start:.2f}s · {last_voice})",
+            "detail": f"{total_dur:.2f}s audio · {total_frames} frames @ {self.settings.lipsync_fps}fps",
+        })
+
+        payload: dict[str, Any] = {
+            "type": "speak",
+            "speech_id": speech_id,
+            "ui_status": ui_status,
+            "post_ui_status": post_ui_status,
+            "eye_expression": eye_expression,
+            "spoken_text": spoken_text,
+            "audio_wav_b64": audio_b64,
+            "duration_seconds": total_dur,
+            "chunk_index": 0,
+            "chunk_count": 1,
+            "is_final_chunk": True,
+            "lipsync_frames": [
+                {"t": f.timestamp_ms, "amp": f.amplitude, "viseme": f.viseme}
+                for f in frames
+            ],
+            "active_user": (
+                self.state_machine.context.active_user.name
+                if self.state_machine.context.active_user
+                else None
+            ),
+            "session_active": self.state_machine.context.is_active,
+            "telemetry": self.get_telemetry_snapshot(),
+        }
+        if ai_response is not None:
+            payload.update(
+                {
+                    "offer_lollipop": ai_response.offer_lollipop,
+                    "show_rating": ai_response.show_rating,
+                    "results_summary": ai_response.results_summary,
+                    "training_or_care_steps": ai_response.training_or_care_steps,
+                    "injured_region": ai_response.injured_region,
+                    "injury_severity": ai_response.injury_severity,
+                }
+            )
+
+        await self._push_tablet(payload)
+        self._speak_task = asyncio.create_task(
+            self.arduino.stream_lipsync(ui_status, frames, fps=self.settings.lipsync_fps),
+            name="arduino-lipsync",
+        )
+        try:
+            await self._speak_task
+        except asyncio.CancelledError:
+            await self.arduino.send_led_state(UIState.LISTENING.value, 0.0)
+            return
         finally:
-            if next_task is not None and not next_task.done():
-                next_task.cancel()
+            self._speak_task = None
 
         await self._emit_trace({
             "kind": "TTS_AND_LIPSYNC",

@@ -452,7 +452,10 @@
       });
     }
 
+    let chunkFinished = false;
     const finishChunk = () => {
+      if (chunkFinished) return;
+      chunkFinished = true;
       clearLipSyncTimers();
       if (currentAudioUrl === url) {
         URL.revokeObjectURL(url);
