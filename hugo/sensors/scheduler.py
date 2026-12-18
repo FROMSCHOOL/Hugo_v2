@@ -156,9 +156,9 @@ def assess_safety_status(
         t_v = float(temp)
         if t_v > 0.0:
             if t_v >= 38.0 or t_v <= 10.0:
-                reasons_harmful.append(f"Unsafe ambient temperature ({t_v:.1f} °C)")
+                reasons_harmful.append(f"Unsafe room temperature ({t_v:.1f} °C)")
             elif t_v >= 32.0 or t_v < 18.0:
-                reasons_caution.append(f"Uncomfortable temperature ({t_v:.1f} °C)")
+                reasons_caution.append(f"Uncomfortable room temperature ({t_v:.1f} °C)")
 
     hum = values.get("humidity_pct")
     if hum is not None:

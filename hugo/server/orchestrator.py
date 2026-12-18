@@ -589,10 +589,10 @@ class HugoOrchestrator:
                     latest = self.sensor_loop.latest_reading
                     await self.arduino.send_arm_gesture("POINT_UI")
                     summary = (
-                        f"ECG: {latest.ecg_raw if latest.ecg_raw is not None else 'standby'}, "
+                        f"ECG: {latest.ecg_raw if self._ecg_checkup_active and latest.ecg_raw is not None else 'standby'}, "
                         f"EMG: {latest.emg_raw if latest.emg_raw is not None else 'standby'}, "
                         f"Air(MQ135): {latest.mq135_raw if latest.mq135_raw is not None else 'standby'}, "
-                        f"Temp: {latest.temp_c if latest.temp_c is not None else '--'}°C"
+                        f"Room Temp: {latest.temp_c if latest.temp_c is not None else '--'}°C"
                     )
                     await self._push_tablet({
                         "type": "ui_state",
