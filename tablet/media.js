@@ -363,7 +363,7 @@
       vadChunks = [];
       vadPreRoll = [];
       isSpeaking = false;
-    }, 500);
+    }, 250);
   }
 
   function clearLipSyncTimers() {

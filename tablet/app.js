@@ -244,6 +244,22 @@
       return;
     }
 
+    if (msg.type === "speak_preview") {
+      setUIStatus(msg.ui_status || "SPEAKING");
+      const cleanSpoken = stripTtsTags(msg.spoken_text);
+      if (spokenCaption && cleanSpoken) {
+        spokenCaption.textContent = cleanSpoken;
+        spokenCaption.classList.remove("hidden");
+      }
+      if (msg.training_or_care_steps) {
+        renderTrainingSteps(msg.training_or_care_steps);
+      }
+      if (msg.offer_lollipop !== undefined && lollipopCard) {
+        lollipopCard.classList.toggle("hidden", !msg.offer_lollipop);
+      }
+      return;
+    }
+
     if (msg.type === "speak") {
       setUIStatus(msg.ui_status || "SPEAKING");
       const cleanSpoken = stripTtsTags(msg.spoken_text);
@@ -265,7 +281,6 @@
           const fer = msg.telemetry && msg.telemetry.rppg_fer;
           const extras = [];
           if (bio && bio.stress_index != null) extras.push(`Stress: ${bio.stress_index}`);
-          if (bio && bio.cough_risk_level) extras.push(`Cough Risk: ${bio.cough_risk_level} (${Math.round(bio.cough_risk_score || 0)}%)`);
           if (fer && fer.emotion) extras.push(`Mood: ${fer.emotion}`);
           hudSymptoms.textContent = extras.length ? `${baseTxt} (${extras.join(" · ")})` : baseTxt;
         }
@@ -303,6 +318,9 @@
         () => {
           const next = msg.post_ui_status || (window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
           setUIStatus(next);
+          if (next === "LISTENING" && !window.HugoMedia.isListening()) {
+            ensureAutoLiveStarted();
+          }
           if (hudBadge && hudBadge.textContent === "ACTIVE") {
             hudBadge.textContent = "READY";
           }
@@ -320,6 +338,9 @@
         () => {
           const next = msg.post_ui_status || (window.HugoMedia.isListening() ? "LISTENING" : "IDLE");
           setUIStatus(next);
+          if (next === "LISTENING" && !window.HugoMedia.isListening()) {
+            ensureAutoLiveStarted();
+          }
         }
       );
       return;

@@ -26,12 +26,7 @@ from hugo.events.bus import AsyncEventBus
 from hugo.events.models import HugoEvent, EventType
 from hugo.identity.recognizer import IdentityService
 from hugo.identity.vision import extract_face_embedding_from_b64
-from hugo.sensors.biomarkers import (
-    SensorTimeSeriesML,
-    analyze_facial_fever_flush,
-    estimate_stress_biomarkers,
-    predict_respiratory_and_cough_risk,
-)
+from hugo.sensors.biomarkers import SensorTimeSeriesML, analyze_facial_fever_flush, estimate_stress_biomarkers
 from hugo.sensors.rppg_fer import RppgFerAnalyzer
 from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading, assess_safety_status
 from hugo.serial_bridge.bridge import ArduinoSerialBridge
@@ -354,13 +349,6 @@ class HugoOrchestrator:
                 float(reading.get("ecg_raw") or 1600.0),
                 float(reading.get("emg_raw") or 600.0),
                 float(reading.get("mq135_raw") or 450.0),
-            )
-        )
-        bio_dict.update(
-            predict_respiratory_and_cough_risk(
-                reading,
-                cough_detected=self._latest_cough_detected,
-                fever_screen_flag=self._latest_fever_flush[1],
             )
         )
         reading["biomarkers"] = bio_dict
@@ -906,9 +894,20 @@ class HugoOrchestrator:
         post_ui_status: str,
         ai_response: AIResponse | None = None,
     ) -> None:
-        chunks = [spoken_text] if len(spoken_text) <= 240 else (split_sentences(spoken_text) or [spoken_text])
+        chunks = split_sentences(spoken_text) or [spoken_text]
         total_chunks = len(chunks)
         t_start = time.time()
+
+        await self._push_tablet({
+            "type": "speak_preview",
+            "ui_status": ui_status,
+            "eye_expression": eye_expression,
+            "spoken_text": spoken_text,
+            "results_summary": ai_response.results_summary if ai_response else "",
+            "training_or_care_steps": ai_response.training_or_care_steps if ai_response else [],
+            "offer_lollipop": ai_response.offer_lollipop if ai_response else False,
+            "show_rating": ai_response.show_rating if ai_response else False,
+        })
 
         await self._push_admin({
             "type": "admin_pipeline",
