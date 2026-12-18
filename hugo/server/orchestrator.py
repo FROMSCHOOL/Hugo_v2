@@ -28,7 +28,7 @@ from hugo.identity.recognizer import IdentityService
 from hugo.identity.vision import extract_face_embedding_from_b64
 from hugo.sensors.biomarkers import SensorTimeSeriesML, analyze_facial_fever_flush, estimate_stress_biomarkers
 from hugo.sensors.rppg_fer import RppgFerAnalyzer
-from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading
+from hugo.sensors.scheduler import MonitoringSchedule, ScheduledSensorLoop, SensorReading, assess_safety_status
 from hugo.serial_bridge.bridge import ArduinoSerialBridge
 from hugo.server.log_buffer import get_live_log_buffer
 from hugo.state.machine import CareStateMachine, RoutingDecision, UIState
@@ -108,6 +108,7 @@ class HugoOrchestrator:
             baud=self.settings.serial_baud,
             mock=self.settings.mock_serial,
             proximity_threshold_cm=self.settings.proximity_threshold_cm,
+            on_telemetry_sample=self._on_telemetry_sample,
         )
         self.ai_client = ai_client or HackClubAIClient(
             base_url=self.settings.ai_base_url,
@@ -139,6 +140,10 @@ class HugoOrchestrator:
         self.monitoring_schedule = MonitoringSchedule()
         self.rppg_fer = RppgFerAnalyzer()
         self.sensor_ml = SensorTimeSeriesML()
+        self._ecg_checkup_active: bool = False
+        self._ecg_samples: deque[tuple[float, float, bool]] = deque(maxlen=6000)
+        self._ecg_started_at: float = 0.0
+        self._ecg_last_analysis: dict[str, Any] | None = None
         self.caregiver = CaregiverNotifier(
             webhook_url=self.settings.caregiver_webhook_url,
             caregiver_name=self.settings.caregiver_name,
@@ -229,14 +234,111 @@ class HugoOrchestrator:
         self.traces.append(trace)
         await self._push_admin({"type": "admin_trace", "trace": trace})
 
+    def _on_telemetry_sample(self, data: dict[str, Any]) -> None:
+        if not self._ecg_checkup_active:
+            return
+        if "ecg_raw" in data:
+            self._ecg_samples.append(
+                (time.monotonic(), float(data["ecg_raw"]), bool(data.get("ecg_leads_off", False)))
+            )
+
+    def _analyze_ecg_recording(self) -> dict[str, Any]:
+        samples = list(self._ecg_samples)
+        duration_s = max(0.1, round(time.time() - self._ecg_started_at, 1))
+        total = len(samples)
+        if total == 0:
+            return {
+                "sample_count": 0,
+                "duration_s": duration_s,
+                "leads_off_pct": 100.0,
+                "estimated_bpm": None,
+                "bpm_text": "No ECG signal received",
+                "safety": {"level": "CAUTION", "label": "CAUTION / WATCH", "reason": "No ECG samples were received from COM9 during the checkup."},
+                "summary": f"ECG Checkup stopped after {duration_s}s: no samples received. Check USB/electrode connection.",
+            }
+
+        leads_off_count = sum(1 for _, _, lo in samples if lo)
+        leads_off_pct = round((leads_off_count / total) * 100.0, 1)
+
+        # Count rising edges with a 280ms refractory window for pulse estimation
+        valid_vals = [(ts, val) for ts, val, lo in samples if not lo]
+        peaks = 0
+        estimated_bpm: float | None = None
+        if len(valid_vals) >= 10:
+            max_v = max(v for _, v in valid_vals)
+            threshold = 0.5 if max_v <= 1.5 else (max_v * 0.6)
+            above = False
+            last_peak_ts = -10.0
+            for ts, val in valid_vals:
+                if val >= threshold and not above and (ts - last_peak_ts) >= 0.28:
+                    peaks += 1
+                    last_peak_ts = ts
+                    above = True
+                elif val < threshold:
+                    above = False
+            active_span = max(1.0, valid_vals[-1][0] - valid_vals[0][0])
+            if active_span >= 3.0 and peaks >= 2:
+                bpm = (peaks / active_span) * 60.0
+                if 35.0 <= bpm <= 200.0:
+                    estimated_bpm = round(bpm, 0)
+
+        reading = self.sensor_loop.latest_reading.to_dict()
+        if estimated_bpm is not None:
+            reading["heart_rate_bpm"] = estimated_bpm
+        safety = assess_safety_status(reading, ecg_active=True)
+
+        if leads_off_pct > 60.0:
+            safety = {
+                "level": "CAUTION",
+                "label": "CAUTION / WATCH",
+                "reason": f"ECG chest electrodes were disconnected for {leads_off_pct:.0f}% of the checkup.",
+            }
+            bpm_text = "Leads Off"
+            summary = (
+                f"ECG Checkup ({duration_s}s, {total} samples): electrodes were disconnected "
+                f"({leads_off_pct:.0f}% leads-off). Status: {safety['label']}."
+            )
+        elif estimated_bpm is not None:
+            bpm_text = f"{int(estimated_bpm)} bpm"
+            summary = (
+                f"ECG Checkup ({duration_s}s, {total} samples): estimated pulse {int(estimated_bpm)} bpm. "
+                f"Status: {safety['label']} — {safety['reason']}"
+            )
+        else:
+            bpm_text = f"{total} samples"
+            summary = (
+                f"ECG Checkup ({duration_s}s, {total} samples): waveform recorded cleanly. "
+                f"Status: {safety['label']} — {safety['reason']}"
+            )
+
+        return {
+            "sample_count": total,
+            "duration_s": duration_s,
+            "leads_off_pct": leads_off_pct,
+            "estimated_bpm": estimated_bpm,
+            "bpm_text": bpm_text,
+            "safety": safety,
+            "summary": summary,
+        }
+
     def get_telemetry_snapshot(self) -> dict[str, Any]:
         """Return latest sensor telemetry merged with hardware connection state."""
         reading = self.sensor_loop.latest_reading.to_dict()
+        if not self._ecg_checkup_active:
+            reading["ecg_raw"] = None
+            reading["ecg_leads_off"] = None
         reading["arduino_mock"] = self.arduino._mock
         reading["serial_status"] = self.arduino.serial_status
         reading["arm_pose"] = self.arduino.latest_pose
         reading["drive"] = self.drive.snapshot()
         reading["monitoring_schedule"] = self.monitoring_schedule.to_dict()
+        reading["safety"] = assess_safety_status(reading, ecg_active=self._ecg_checkup_active)
+        reading["ecg_checkup"] = {
+            "active": self._ecg_checkup_active,
+            "sample_count": len(self._ecg_samples),
+            "duration_s": round(time.time() - self._ecg_started_at, 1) if self._ecg_checkup_active else 0.0,
+            "last_analysis": self._ecg_last_analysis,
+        }
         bio = estimate_stress_biomarkers(reading)
         bio.cough_detected = self._latest_cough_detected
         bio.fever_flush_score = self._latest_fever_flush[0]
@@ -355,6 +457,64 @@ class HugoOrchestrator:
                     self.drive.set_mode("STOPPED")
                 elif any(p in spoken_lower for p in ("avoid obstacle", "roam", "patrol")):
                     self.drive.set_mode("OBSTACLE_AVOID")
+
+                if self._ecg_checkup_active and any(
+                    p in spoken_lower
+                    for p in ("stop", "end checkup", "finish", "done", "analyze", "cancel ecg")
+                ):
+                    self._ecg_checkup_active = False
+                    analysis = self._analyze_ecg_recording()
+                    self._ecg_last_analysis = analysis
+                    snap = self.get_telemetry_snapshot()
+                    safety = analysis["safety"]
+                    await self._push_tablet({
+                        "type": "speak",
+                        "ui_status": UIState.ALERT_CHECK.value if safety["level"] != "SAFE" else UIState.SPEAKING.value,
+                        "eye_expression": "alert" if safety["level"] == "HARMFUL" else "caring",
+                        "spoken_text": analysis["summary"],
+                        "results_summary": analysis["summary"],
+                        "telemetry": snap,
+                    })
+                    await self._speak_and_sync(
+                        spoken_text=f"[sigh] {analysis['summary']}",
+                        eye_expression="alert" if safety["level"] == "HARMFUL" else "caring",
+                        ui_status=UIState.ALERT_CHECK.value if safety["level"] != "SAFE" else UIState.SPEAKING.value,
+                        post_ui_status=UIState.LISTENING.value,
+                    )
+                    return
+
+                if any(
+                    p in spoken_lower
+                    for p in (
+                        "ecg checkup",
+                        "checkup of ecg",
+                        "start ecg",
+                        "record ecg",
+                        "take an ecg",
+                        "check my ecg",
+                        "heart checkup",
+                    )
+                ):
+                    self._ecg_samples.clear()
+                    self._ecg_started_at = time.time()
+                    self._ecg_checkup_active = True
+                    snap = self.get_telemetry_snapshot()
+                    msg_txt = "[clear throat] Starting your ECG checkup now. Stay relaxed while I record and analyze your signal. Say stop whenever you are ready."
+                    await self._push_tablet({
+                        "type": "speak",
+                        "ui_status": UIState.ALERT_CHECK.value,
+                        "eye_expression": "attentive",
+                        "spoken_text": msg_txt,
+                        "results_summary": "ECG Checkup Recording Active — Say 'stop' to finish & analyze.",
+                        "telemetry": snap,
+                    })
+                    await self._speak_and_sync(
+                        spoken_text=msg_txt,
+                        eye_expression="attentive",
+                        ui_status=UIState.ALERT_CHECK.value,
+                        post_ui_status=UIState.LISTENING.value,
+                    )
+                    return
 
                 if detect_caregiver_call(spoken_lower):
                     uname = self.state_machine.context.active_user.name if self.state_machine.context.active_user else "User"

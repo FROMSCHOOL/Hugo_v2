@@ -133,6 +133,69 @@ def compare_to_baseline(
     )
 
 
+def assess_safety_status(
+    reading: SensorReading | dict[str, Any],
+    *,
+    ecg_active: bool = False,
+) -> dict[str, str]:
+    """Classify overall environment and biometric telemetry as SAFE, CAUTION, or HARMFUL."""
+    values = reading.to_dict() if isinstance(reading, SensorReading) else dict(reading)
+    reasons_harmful: list[str] = []
+    reasons_caution: list[str] = []
+
+    mq = values.get("mq135_raw")
+    if mq is not None:
+        mq_v = float(mq)
+        if mq_v >= 650:
+            reasons_harmful.append(f"Poor/harmful air quality (MQ-135 {mq_v:.0f})")
+        elif mq_v >= 420:
+            reasons_caution.append(f"Moderate air quality — ventilate room (MQ-135 {mq_v:.0f})")
+
+    temp = values.get("temp_c")
+    if temp is not None:
+        t_v = float(temp)
+        if t_v > 0.0:
+            if t_v >= 38.0 or t_v <= 10.0:
+                reasons_harmful.append(f"Unsafe ambient temperature ({t_v:.1f} °C)")
+            elif t_v >= 32.0 or t_v < 18.0:
+                reasons_caution.append(f"Uncomfortable temperature ({t_v:.1f} °C)")
+
+    hum = values.get("humidity_pct")
+    if hum is not None:
+        h_v = float(hum)
+        if h_v > 0.0 and (h_v > 75.0 or h_v < 20.0):
+            reasons_caution.append(f"Humidity outside comfort range ({h_v:.0f}%)")
+
+    hr = values.get("heart_rate_bpm")
+    if hr is not None:
+        hr_v = float(hr)
+        if hr_v > 130.0 or hr_v < 45.0:
+            reasons_harmful.append(f"Heart rate outside safe zone ({hr_v:.0f} bpm)")
+        elif hr_v > 105.0 or hr_v < 52.0:
+            reasons_caution.append(f"Heart rate slightly elevated/low ({hr_v:.0f} bpm)")
+
+    if ecg_active and values.get("ecg_leads_off") is True:
+        reasons_caution.append("ECG leads disconnected during checkup")
+
+    if reasons_harmful:
+        return {
+            "level": "HARMFUL",
+            "label": "NOT SAFE / HARMFUL",
+            "reason": "; ".join(reasons_harmful),
+        }
+    if reasons_caution:
+        return {
+            "level": "CAUTION",
+            "label": "CAUTION / WATCH",
+            "reason": "; ".join(reasons_caution),
+        }
+    return {
+        "level": "SAFE",
+        "label": "SAFE / GOOD",
+        "reason": "All active readings are within safe, comfortable limits.",
+    }
+
+
 class ScheduledSensorLoop:
     """Async timer loop that periodically polls sensors and publishes SCHEDULED_TICK."""
 

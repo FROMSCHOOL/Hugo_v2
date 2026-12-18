@@ -27,6 +27,7 @@
   const hudSpo2 = document.getElementById("hud-spo2");
   const hudBodyTemp = document.getElementById("hud-body-temp");
   const hudTrend = document.getElementById("hud-trend");
+  const hudSafety = document.getElementById("hud-safety");
   const hudSymptoms = document.getElementById("hud-symptoms");
 
   const ratingCard = document.getElementById("rating-card");
@@ -137,13 +138,29 @@
 
   function updateTelemetry(t) {
     if (!t) return;
+    const ecgActive = Boolean(t.ecg_checkup && t.ecg_checkup.active);
+    if (hudCard && (ecgActive || t.mq135_raw != null || (t.temp_c != null && t.temp_c > 0))) {
+      hudCard.classList.remove("hidden");
+    }
     if (hudTemp) hudTemp.textContent = t.temp_c != null ? `${Number(t.temp_c).toFixed(1)} °C` : "-- °C";
     if (hudHum) hudHum.textContent = t.humidity_pct != null ? `${Math.round(t.humidity_pct)} %` : "-- %";
     if (hudDist) hudDist.textContent = t.distance_cm != null ? `${Math.round(t.distance_cm)} cm` : "-- cm";
     if (hudHr) {
-      if (t.heart_rate_bpm != null) hudHr.textContent = `${Math.round(t.heart_rate_bpm)} bpm`;
-      else if (t.ecg_raw != null) hudHr.textContent = `ECG ${Math.round(t.ecg_raw)}`;
-      else hudHr.textContent = "-- bpm";
+      if (ecgActive) {
+        hudHr.textContent = t.ecg_leads_off
+          ? "REC: LEADS OFF"
+          : `REC ECG (${t.ecg_checkup.sample_count || 0})`;
+      } else if (t.ecg_checkup && t.ecg_checkup.last_analysis) {
+        hudHr.textContent = t.ecg_checkup.last_analysis.bpm_text || "Analyzed";
+      } else if (t.heart_rate_bpm != null) {
+        hudHr.textContent = `${Math.round(t.heart_rate_bpm)} bpm`;
+      } else {
+        hudHr.textContent = "STANDBY";
+      }
+    }
+    if (hudSafety && t.safety) {
+      hudSafety.setAttribute("data-level", t.safety.level || "SAFE");
+      hudSafety.textContent = `${t.safety.label || "SAFE / GOOD"} — ${t.safety.reason || ""}`;
     }
     if (hudSpo2) {
       if (t.emg_raw != null || t.mq135_raw != null) {
@@ -214,7 +231,8 @@
       }
       if (hudCard) {
         const st = String(msg.ui_status || "").toUpperCase();
-        const showHud = st === "ALERT_CHECK" || st === "SURFING";
+        const hasLiveArduino = Boolean(msg.telemetry && (msg.telemetry.ecg_raw != null || msg.telemetry.mq135_raw != null));
+        const showHud = st === "ALERT_CHECK" || st === "SURFING" || hasLiveArduino;
         hudCard.classList.toggle("hidden", !showHud);
         hudCard.classList.toggle("thermal", st === "ALERT_CHECK");
         if (hudTitle) hudTitle.textContent = st === "SURFING" ? "THERMAL & SEARCH MAP HUD" : "DIAGNOSTIC SCANNER HUD";

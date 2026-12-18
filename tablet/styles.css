@@ -351,3 +351,25 @@ button { cursor: pointer; border: none; border-radius: 999px; padding: 9px 16px;
 .btn-sky { background: var(--sky-dark); color: #020617; font-weight: 700; }
 .btn-exit { background: transparent; color: #34d399; border: 1px solid rgba(52, 211, 153, 0.55); border-radius: 4px; }
 .hidden, .hidden-media { display: none !important; }
+
+.hud-safety {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  background: rgba(20, 83, 45, 0.35);
+  color: #86efac;
+}
+.hud-safety[data-level="CAUTION"] {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(120, 53, 15, 0.4);
+  color: #fde68a;
+}
+.hud-safety[data-level="HARMFUL"] {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(127, 29, 29, 0.45);
+  color: #fca5a5;
+}

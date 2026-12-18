@@ -114,6 +114,17 @@ class TestSerialBridgeAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sensor_loop.latest_reading.ecg_leads_off, True)
         self.assertEqual(sensor_loop.latest_reading.mq135_raw, 400.0)
 
+        await bridge.handle_incoming_line("0,26.8,356")
+        self.assertEqual(sensor_loop.latest_reading.ecg_raw, 0.0)
+        self.assertEqual(sensor_loop.latest_reading.temp_c, 26.8)
+        self.assertEqual(sensor_loop.latest_reading.mq135_raw, 356.0)
+
+        from hugo.sensors.scheduler import assess_safety_status
+
+        self.assertEqual(assess_safety_status({"temp_c": 26.5, "humidity_pct": 50.0, "mq135_raw": 320.0})["level"], "SAFE")
+        self.assertEqual(assess_safety_status({"temp_c": 26.5, "mq135_raw": 480.0})["level"], "CAUTION")
+        self.assertEqual(assess_safety_status({"temp_c": 39.0, "mq135_raw": 700.0})["level"], "HARMFUL")
+
         await bridge.handle_incoming_line("POSE:OFFER_LOLLIPOP")
         self.assertEqual(bridge.latest_pose, "OFFER_LOLLIPOP")
 

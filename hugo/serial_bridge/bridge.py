@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 
 from hugo.events.bus import AsyncEventBus
 from hugo.events.models import EventType, normalize_event
@@ -35,6 +35,7 @@ _SENS_RE = re.compile(
 )
 _POSE_RE = re.compile(r"^POSE:([A-Za-z0-9_]+)$", re.I)
 _CSV_ECG_RE = re.compile(r"^(\d+),([01]),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+)$")
+_CSV_3_RE = re.compile(r"^(\d+),(-?\d+(?:\.\d+)?),(\d+)$")
 
 
 def format_state_command(state_or_eye: str) -> str:
@@ -89,6 +90,14 @@ def parse_arduino_line(raw_line: str) -> dict[str, Any] | None:
             "mq135_raw": float(m.group(5)),
         }
 
+    if m := _CSV_3_RE.match(cleaned):
+        return {
+            "event": "SENSOR_TELEMETRY",
+            "ecg_raw": float(m.group(1)),
+            "temp_c": float(m.group(2)),
+            "mq135_raw": float(m.group(3)),
+        }
+
     if cleaned == "EVT:MEGA_READY":
         return {"event": "MEGA_READY"}
 
@@ -115,6 +124,7 @@ class ArduinoSerialBridge:
         baud: int = 115200,
         mock: bool = False,
         proximity_threshold_cm: float = 80.0,
+        on_telemetry_sample: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._bus = bus
         self._sensor_loop = sensor_loop
@@ -122,6 +132,7 @@ class ArduinoSerialBridge:
         self._baud = baud
         self._mock = mock
         self._proximity_threshold_cm = proximity_threshold_cm
+        self._on_telemetry_sample = on_telemetry_sample
         self._serial_conn: Any = None
         self._running = False
         self._read_task: asyncio.Task[None] | None = None
@@ -311,6 +322,11 @@ class ArduinoSerialBridge:
                 mq135_raw=data.get("mq135_raw", prev.mq135_raw),
             )
             self._sensor_loop.update_reading(reading)
+            if self._on_telemetry_sample is not None:
+                try:
+                    self._on_telemetry_sample(data)
+                except Exception:
+                    pass
             now = time.monotonic()
             leads_off_changed = (
                 reading.ecg_leads_off is not None
