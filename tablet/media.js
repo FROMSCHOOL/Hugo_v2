@@ -21,6 +21,7 @@
   let currentOnFinished = null;
   let audioQueue = [];
   let streamEnded = true;
+  let activeSpeechId = null;
   let messageHandler = null;
   let audioBlockedHandler = null;
 
@@ -480,9 +481,10 @@
     });
   }
 
-  function playSpeechAudio(wavB64, lipsyncFrames, onFinished, isFinalChunk = true) {
+  function playSpeechAudio(wavB64, lipsyncFrames, onFinished, isFinalChunk = true, speechId = null) {
     clearLipSyncTimers();
     audioQueue = [];
+    activeSpeechId = speechId;
     if (currentAudio) {
       try { currentAudio.pause(); } catch (err) {}
       currentAudio = null;
@@ -504,7 +506,10 @@
     _playNextQueuedChunk();
   }
 
-  function enqueueSpeechChunk(wavB64, lipsyncFrames, isFinalChunk, onFinished) {
+  function enqueueSpeechChunk(wavB64, lipsyncFrames, isFinalChunk, onFinished, speechId = null) {
+    if (speechId != null && activeSpeechId != null && speechId !== activeSpeechId) {
+      return;
+    }
     if (muted) {
       if (isFinalChunk && onFinished) onFinished();
       return;

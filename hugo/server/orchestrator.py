@@ -145,6 +145,7 @@ class HugoOrchestrator:
         self._ecg_started_at: float = 0.0
         self._ecg_last_analysis: dict[str, Any] | None = None
         self._greeted_this_session: bool = False
+        self._speech_seq: int = 0
         self.caregiver = CaregiverNotifier(
             webhook_url=self.settings.caregiver_webhook_url,
             caregiver_name=self.settings.caregiver_name,
@@ -206,6 +207,7 @@ class HugoOrchestrator:
 
     async def interrupt_speech(self) -> bool:
         """Cancel any active speech/lip-sync task for immediate barge-in."""
+        self._speech_seq += 1
         if self._speak_task is not None and not self._speak_task.done():
             self._speak_task.cancel()
             try:
@@ -215,6 +217,7 @@ class HugoOrchestrator:
             self._speak_task = None
             await self.arduino.send_led_state(UIState.LISTENING.value, 0.0)
             self.state_machine.context.ui_state = UIState.LISTENING
+            await self._push_tablet({"type": "stop_speech"})
             await self._push_admin({"type": "admin_event", "event": "SPEECH_INTERRUPTED"})
             return True
         return False
@@ -907,7 +910,9 @@ class HugoOrchestrator:
         post_ui_status: str,
         ai_response: AIResponse | None = None,
     ) -> None:
-        chunks = split_sentences(spoken_text) or [spoken_text]
+        self._speech_seq += 1
+        speech_id = self._speech_seq
+        chunks = [spoken_text] if len(spoken_text) <= 220 else (split_sentences(spoken_text) or [spoken_text])
         total_chunks = len(chunks)
         t_start = time.time()
 
@@ -929,7 +934,6 @@ class HugoOrchestrator:
             "detail": spoken_text,
         })
 
-        next_task: asyncio.Task[Any] | None = None
         total_dur = 0.0
         total_frames = 0
         last_voice = self.tts.voice
@@ -937,17 +941,11 @@ class HugoOrchestrator:
 
         try:
             for idx, chunk_text in enumerate(chunks):
-                if next_task is not None:
-                    speech = await next_task
-                    next_task = None
-                else:
-                    speech = await asyncio.to_thread(self.tts.synthesize, chunk_text)
-
-                if idx + 1 < total_chunks:
-                    next_task = asyncio.create_task(
-                        asyncio.to_thread(self.tts.synthesize, chunks[idx + 1]),
-                        name=f"tts-prefetch-{idx + 1}",
-                    )
+                if speech_id != self._speech_seq:
+                    return
+                speech = await asyncio.to_thread(self.tts.synthesize, chunk_text)
+                if speech_id != self._speech_seq:
+                    return
 
                 frames = extract_lipsync_frames(
                     speech.wav_bytes,
@@ -974,6 +972,7 @@ class HugoOrchestrator:
                 if idx == 0:
                     payload: dict[str, Any] = {
                         "type": "speak",
+                        "speech_id": speech_id,
                         "ui_status": ui_status,
                         "post_ui_status": post_ui_status,
                         "eye_expression": eye_expression,
@@ -1009,6 +1008,7 @@ class HugoOrchestrator:
                 else:
                     payload = {
                         "type": "speak_chunk",
+                        "speech_id": speech_id,
                         "ui_status": ui_status,
                         "post_ui_status": post_ui_status,
                         "audio_wav_b64": audio_b64,

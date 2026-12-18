@@ -247,6 +247,13 @@
       return;
     }
 
+    if (msg.type === "stop_speech") {
+      if (window.HugoMedia && window.HugoMedia.stopSpeechAudio) {
+        window.HugoMedia.stopSpeechAudio();
+      }
+      return;
+    }
+
     if (msg.type === "speak_preview") {
       setUIStatus(msg.ui_status || "SPEAKING");
       const cleanSpoken = stripTtsTags(msg.spoken_text);
@@ -328,7 +335,8 @@
             hudBadge.textContent = "READY";
           }
         },
-        msg.is_final_chunk !== false
+        msg.is_final_chunk !== false,
+        msg.speech_id ?? null
       );
       return;
     }
@@ -344,7 +352,8 @@
           if (next === "LISTENING" && !window.HugoMedia.isListening()) {
             ensureAutoLiveStarted();
           }
-        }
+        },
+        msg.speech_id ?? null
       );
       return;
     }
