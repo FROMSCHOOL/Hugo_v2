@@ -144,6 +144,7 @@ class HugoOrchestrator:
         self._ecg_samples: deque[tuple[float, float, bool]] = deque(maxlen=6000)
         self._ecg_started_at: float = 0.0
         self._ecg_last_analysis: dict[str, Any] | None = None
+        self._greeted_this_session: bool = False
         self.caregiver = CaregiverNotifier(
             webhook_url=self.settings.caregiver_webhook_url,
             caregiver_name=self.settings.caregiver_name,
@@ -451,35 +452,6 @@ class HugoOrchestrator:
                 self._latest_cough_detected = bool(event.payload["cough_detected"])
             if event.event_type == EventType.USER_SPEECH:
                 spoken_lower = str(event.payload.get("text", "")).lower()
-                if event.payload.get("cough_detected") and not any(
-                    k in spoken_lower for k in ("dry", "wet", "phlegm", "mucus", "days", "weeks", "fever", "chest")
-                ):
-                    uname = self.state_machine.context.active_user.name if self.state_machine.context.active_user else "there"
-                    cough_prompt = (
-                        f"[sigh] I heard you cough, {uname}. Is it a dry or wet cough, and how long have you had it?"
-                    )
-                    steps = [
-                        "Tell me if your cough is dry or wet (with phlegm).",
-                        "Share how many days you have been coughing.",
-                        "Let me know if you also have fever, sore throat, or chest tightness.",
-                    ]
-                    await self._push_tablet({
-                        "type": "speak",
-                        "ui_status": UIState.ALERT_CHECK.value,
-                        "eye_expression": "caring",
-                        "spoken_text": cough_prompt,
-                        "results_summary": "Cough Detected — Gathering Details for Care Assessment",
-                        "training_or_care_steps": steps,
-                        "show_rating": True,
-                        "telemetry": self.get_telemetry_snapshot(),
-                    })
-                    await self._speak_and_sync(
-                        spoken_text=cough_prompt,
-                        eye_expression="caring",
-                        ui_status=UIState.ALERT_CHECK.value,
-                        post_ui_status=UIState.LISTENING.value,
-                    )
-                    return
                 if any(p in spoken_lower for p in ("follow me", "come with me", "stay with me")):
                     self.drive.set_mode("FOLLOW_ME")
                 elif any(p in spoken_lower for p in ("stop following", "stop moving", "stay here", "freeze")):
@@ -683,6 +655,17 @@ class HugoOrchestrator:
             return
 
         if decision.action == "onboard_prompt":
+            if self._greeted_this_session:
+                if event.event_type == EventType.PROXIMITY_DETECTED:
+                    return
+                await self._speak_and_sync(
+                    spoken_text="[chuckle] May I have your name so I can remember you?",
+                    eye_expression=decision.eye_expression.value,
+                    ui_status=UIState.SPEAKING.value,
+                    post_ui_status=UIState.ONBOARDING.value,
+                )
+                return
+            self._greeted_this_session = True
             await self.arduino.send_arm_gesture("WAVE")
             await self._push_tablet(
                 {
@@ -702,6 +685,7 @@ class HugoOrchestrator:
             return
 
         if decision.action == "close_session":
+            self._greeted_this_session = False
             await self._speak_and_sync(
                 spoken_text=decision.spoken_override,
                 eye_expression=decision.eye_expression.value,
